@@ -3,6 +3,7 @@
   "name": "Microsoft Family Safety",
   "after_dependencies": [
     "frontend",
+    "hassio",
     "websocket_api"
   ],
   "codeowners": [
