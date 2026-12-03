@@ -73,34 +73,52 @@ class AddonCookieClient:
         return {"X-API-Key": key} if key else {}
 
     async def _resolve_addon_url(self) -> str | None:
-        """Resolve addon URL via Supervisor API (works on any installation)."""
-        import os
-        token = os.environ.get("SUPERVISOR_TOKEN")
-        if not token:
+        """Resolve addon URL via Supervisor API (HAOS / Supervised only)."""
+        if "hassio" not in self.hass.config.components:
             return None
         try:
+            addons = await self._list_addons()
+        except Exception as err:
+            _LOGGER.debug("Could not resolve addon URL via Supervisor: %s", err)
+            return None
+        # Find our addon by slug suffix
+        for slug, state in addons:
+            if slug.endswith(_ADDON_SLUG_SUFFIX) and state == "started":
+                # Docker hostname uses hyphens, slug uses underscores
+                hostname = slug.replace("_", "-")
+                url = f"http://{hostname}:{_ADDON_PORT}"
+                _LOGGER.debug("Resolved addon URL via Supervisor: %s", url)
+                return url
+        return None
+
+    async def _list_addons(self) -> list[tuple[str, str]]:
+        """Return (slug, state) of the installed add-ons.
+
+        Uses Home Assistant's own Supervisor client: calling the Supervisor
+        API directly with SUPERVISOR_TOKEN is deprecated and stops working
+        in Home Assistant 2027.6.
+        """
+        try:
+            from homeassistant.components.hassio import get_supervisor_client
+        except ImportError:
+            # Older Home Assistant without a shared Supervisor client
+            import os
+
+            token = os.environ.get("SUPERVISOR_TOKEN", "")
             async with aiohttp.ClientSession() as session:
-                # List all addons to find ours by slug suffix
                 async with session.get(
                     "http://supervisor/addons",
                     headers={"Authorization": f"Bearer {token}"},
                     timeout=aiohttp.ClientTimeout(total=10),
                 ) as resp:
-                    if resp.status != 200:
-                        return None
+                    resp.raise_for_status()
                     data = await resp.json()
-                    addons = data.get("data", {}).get("addons", [])
-                    for addon in addons:
-                        slug = addon.get("slug", "")
-                        if slug.endswith(_ADDON_SLUG_SUFFIX) and addon.get("state") == "started":
-                            # Docker hostname uses hyphens, slug uses underscores
-                            hostname = slug.replace("_", "-")
-                            url = f"http://{hostname}:{_ADDON_PORT}"
-                            _LOGGER.debug("Resolved addon URL via Supervisor: %s", url)
-                            return url
-        except Exception as err:
-            _LOGGER.debug("Could not resolve addon URL via Supervisor: %s", err)
-        return None
+            return [
+                (addon.get("slug", ""), addon.get("state"))
+                for addon in data.get("data", {}).get("addons", [])
+            ]
+        addons = await get_supervisor_client(self.hass).addons.list()
+        return [(addon.slug, addon.state) for addon in addons]
 
     async def _fetch_cookies_from_url(self, url: str) -> list[dict[str, Any]] | None:
         """Fetch cookies from auth server API."""
