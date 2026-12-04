@@ -2746,25 +2746,27 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         if not self.web_api:
             return result
-        try:
-            result["web_browsing"] = await self.web_api.get_web_browsing_settings(account_id)
-        except Exception as err:
-            _LOGGER.debug("Could not fetch web browsing settings: %r", err)
-        try:
-            # ContentRestrictions is still an established pyfamilysafety 1.1.2
-            # mobile endpoint. Fetch it separately so age-rating and
-            # acquisition-policy state are visible instead of exposing write-only
-            # services with no readback. Failure stays non-fatal because Microsoft
-            # can gate individual private endpoints independently.
-            result["content_settings"] = await self.web_api.get_content_settings(account_id)
-        except Exception as err:
-            _LOGGER.debug("Could not fetch content settings: %r", err)
-        try:
-            result["app_limits_enabled"] = await self.web_api.get_app_limits_enabled(
-                account_id
-            )
-        except Exception as err:
-            _LOGGER.debug("Could not fetch the app limits switch: %r", err)
+        # These three endpoints are independent: run them together instead of
+        # one after the other. ContentRestrictions is still a pyfamilysafety
+        # 1.1.2 mobile endpoint, and a failure stays non-fatal because Microsoft
+        # can gate individual private endpoints independently.
+        web_browsing, content_settings, app_limits = await asyncio.gather(
+            self.web_api.get_web_browsing_settings(account_id),
+            self.web_api.get_content_settings(account_id),
+            self.web_api.get_app_limits_enabled(account_id),
+            return_exceptions=True,
+        )
+        for key, value, label in (
+            ("web_browsing", web_browsing, "web browsing settings"),
+            ("content_settings", content_settings, "content settings"),
+            ("app_limits_enabled", app_limits, "the app limits switch"),
+        ):
+            if isinstance(value, asyncio.CancelledError):
+                raise value
+            if isinstance(value, Exception):
+                _LOGGER.debug("Could not fetch %s: %r", label, value)
+            else:
+                result[key] = value
         if time.monotonic() >= self._web_activity_next.get(account_id, 0.0):
             self._web_activity_next[account_id] = time.monotonic() + 1800
             try:
@@ -3072,7 +3074,8 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
 
     async def _async_update_data(self) -> dict[str, Any]:
-        if self.api is None:
+        created = self.api is None
+        if created:
             await self._async_setup_api()
         await self._async_load_web_cookies()
         assert self.api is not None
@@ -3118,7 +3121,11 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ):
                 await self._async_warm_family_context_for_xbox()
             await self._async_try_silent_xbox_link()
-            await self.api.update()
+            # create() already refreshed every account through
+            # Account.from_dict() -> Account.update(); calling update() again
+            # here repeats the same five per-child requests (#100).
+            if not created:
+                await self.api.update()
             if not getattr(self.api, "accounts", None):
                 self.api.accounts = []
             accounts_data: dict[str, Any] = {}
