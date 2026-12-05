@@ -2739,10 +2739,21 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "last_update_success": self.last_update_success,
         }
 
-    async def _fetch_web_api_data(self, account_id: str) -> dict[str, Any]:
+    async def _async_fetch_web_reads(self, account_id: str) -> dict[str, Any]:
+        """Read one child's web data. No notification, no reauth, no Xbox.
+
+        The side effects those reads used to carry now live in
+        _async_apply_web_session_state(), which the caller runs serially after
+        this returns: the reads may be gathered across children, the side
+        effects may not.
+        """
         result: dict[str, Any] = {
             "web_browsing": None,
             "screentime_policy": None,
+            # Set before the try so it is always present: the caller hands it to
+            # _async_apply_web_session_state(), whose final session check must
+            # run even when the screen-time read raises below.
+            "web_session_expired": False,
         }
         if not self.web_api:
             return result
@@ -2775,13 +2786,44 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("Could not fetch web activity: %r", err)
         try:
             screentime = await self._fetch_screentime_policy(account_id)
-            expired = (
+            # Keep False when the read raised: there is no fresh schedule to
+            # judge the session against, exactly as before.
+            result["screentime_policy"] = screentime
+            result["web_session_expired"] = (
                 False
                 if self._mobile_only
                 else self.web_api.web_session_state == "expired"
                 if self._native_web_auth
                 else self._addon_client.last_error_code == "LOGIN_REDIRECT"
             )
+        except Exception as err:
+            _LOGGER.debug("Could not fetch screen time policy: %r", err)
+        return result
+
+    async def _async_fetch_xbox_schedule(self, account_id: str) -> dict | None:
+        """Read the child's Xbox schedule from the same Family web payload."""
+        try:
+            return await self.web_api.get_mobile_xbox_screentime_policy(account_id)
+        except Exception as err:
+            _LOGGER.debug("Could not fetch the Xbox schedule: %r", err)
+            return None
+
+    async def _async_apply_web_session_state(
+        self, account_id: str, screentime: dict | None, expired: bool
+    ) -> None:
+        """Raise or dismiss the reauthentication prompt after one child's reads.
+
+        Kept out of _async_fetch_web_reads() so the per-child reads can be
+        gathered: these calls have side effects (persistent notification,
+        reauth flow) and two children must never run them at the same time.
+        The caller runs this serially, in account order, right after that
+        child's reads.
+        """
+        if self.web_api is None:
+            # Today's read path returns before this block when there is no web
+            # client, so there is no session state to act on either.
+            return
+        try:
             if screentime is None and expired:
                 await self._create_auth_notification()
                 if self._native_web_auth:
@@ -2794,44 +2836,40 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # while the mobile schedule still answers; dismissing here would
                 # recreate the notification on every poll.
                 await self._dismiss_auth_notification()
-            result["screentime_policy"] = screentime
         except Exception as err:
-            _LOGGER.debug("Could not fetch screen time policy: %r", err)
+            # A failing notification service must not abort the poll: this used
+            # to be caught by the caller's "screen time policy" try/except.
+            _LOGGER.debug("Could not update the reauthentication prompt: %r", err)
 
         # Only an actual browser-login redirect or an independently expired
         # account session proves that reauthentication is required.  A private
         # Family API 401 can also be caused by a stale/wrong Family SPA
         # request-verification token, so do not create a reauth loop while the
-        # /account session probe is still authenticated.
-        if (
-            self._native_web_auth
-            and (
-                self.web_api.last_web_error_code == "LOGIN_REDIRECT"
-                or self.web_api.web_session_state == "expired"
-            )
-            and self._web_session_needed
-        ):
-            await self._create_auth_notification()
-            self._request_reauth("web_session_expired")
-        elif (
-            self._native_web_auth
-            and self.web_api.last_web_error_code == "AUTH_ERROR"
-            and self.web_api.web_session_state == "authenticated"
-        ):
-            _LOGGER.warning(
-                "Microsoft Family private web API rejected a request while the "
-                "Microsoft account session is authenticated; keeping reauth disabled "
-                "and treating this as Family API context/authentication failure"
-            )
-        if self._mobile_only:
-            return result
+        # /account session probe is still authenticated.  This check runs even
+        # when the block above failed.
         try:
-            result["xbox_screentime_policy"] = (
-                await self.web_api.get_mobile_xbox_screentime_policy(account_id)
-            )
+            if (
+                self._native_web_auth
+                and (
+                    self.web_api.last_web_error_code == "LOGIN_REDIRECT"
+                    or self.web_api.web_session_state == "expired"
+                )
+                and self._web_session_needed
+            ):
+                await self._create_auth_notification()
+                self._request_reauth("web_session_expired")
+            elif (
+                self._native_web_auth
+                and self.web_api.last_web_error_code == "AUTH_ERROR"
+                and self.web_api.web_session_state == "authenticated"
+            ):
+                _LOGGER.warning(
+                    "Microsoft Family private web API rejected a request while the "
+                    "Microsoft account session is authenticated; keeping reauth disabled "
+                    "and treating this as Family API context/authentication failure"
+                )
         except Exception as err:
-            _LOGGER.debug("Could not fetch the Xbox schedule: %r", err)
-        return result
+            _LOGGER.debug("Could not update the reauthentication prompt: %r", err)
 
     def _request_reauth(self, reason: str) -> None:
         """Ask Home Assistant to start a linked reauthentication flow.
@@ -3132,8 +3170,22 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             devices_data: dict[str, Any] = {}
             new_accounts: dict[str, Account] = {}
             new_devices: dict[str, Device] = {}
-            for account in self.api.accounts:
-                account_id, account_data = self._transform_account_data(account)
+
+            async def apply_session(account_id: str, web_data: dict[str, Any]) -> None:
+                """Run this child's session side effects, consuming the flag."""
+                await self._async_apply_web_session_state(
+                    account_id,
+                    web_data.get("screentime_policy"),
+                    web_data.pop("web_session_expired", False),
+                )
+
+            async def record_child(
+                account: Account,
+                account_id: str,
+                account_data: dict[str, Any],
+                web_data: dict[str, Any],
+            ) -> None:
+                """Merge one child's web data, then read its Xbox figures."""
                 accounts_data[account_id] = account_data
                 new_accounts[account_id] = account
                 for device in account.devices:
@@ -3141,7 +3193,6 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     devices_data[device_id] = device_data
                     accounts_data[account_id]["devices"].append(device_id)
                     new_devices[device_id] = device
-                web_data = await self._fetch_web_api_data(account_id)
                 # A transient failure of one private web endpoint must not turn
                 # an otherwise healthy entity into `unknown` for the next poll.
                 # Keep the previous successful value in memory until Microsoft
@@ -3225,6 +3276,44 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 accounts_data[account_id]["xbox_policy"] = (
                     xbox_policy if xbox_policy is not None else previous.get("xbox_policy")
                 )
+
+            transformed = [
+                (account, *self._transform_account_data(account))
+                for account in self.api.accounts
+            ]
+            if self._mobile_only:
+                # Mobile-only entries have no web session at all: no cookies
+                # are loaded and a web request returns NO_WEB_SESSION before it
+                # is sent, so the per-child reads cannot race the session state
+                # and can run together. One child used to wait ~5 s for the
+                # previous one (#100).
+                web_results = await asyncio.gather(
+                    *(
+                        self._async_fetch_web_reads(account_id)
+                        for _, account_id, _ in transformed
+                    )
+                )
+                for (account, account_id, account_data), web_data in zip(
+                    transformed, web_results
+                ):
+                    await apply_session(account_id, web_data)
+                    await record_child(account, account_id, account_data, web_data)
+            else:
+                # One child at a time, in the original order: reads, session
+                # side effects, Xbox schedule, merge. Gathering these would let
+                # the next child's requests overwrite the shared session state
+                # (web_session_state / last_web_error_code, set by every
+                # _web_request) before this child's session check reads it, and
+                # _warm_family_context() has no lock. A later child succeeding
+                # after an earlier child's LOGIN_REDIRECT would then drop that
+                # child's reauth for the poll.
+                for account, account_id, account_data in transformed:
+                    web_data = await self._async_fetch_web_reads(account_id)
+                    await apply_session(account_id, web_data)
+                    web_data["xbox_screentime_policy"] = (
+                        await self._async_fetch_xbox_schedule(account_id)
+                    )
+                    await record_child(account, account_id, account_data, web_data)
             await self._async_rewarm_dropped_family_context()
             await self._async_track_family_context()
             await self._async_withdraw_unneeded_reauth()
