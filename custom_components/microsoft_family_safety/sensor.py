@@ -236,23 +236,26 @@ class FamilySafetyDeviceSensor(CoordinatorEntity, SensorEntity):
                 manufacturer="Microsoft",
             )
         account_id = device_data.get("account_id")
-        info = DeviceInfo(
-            identifiers={(DOMAIN, self._device_id)},
-            name=device_data.get(ATTR_DEVICE_NAME, "Unknown Device"),
-            manufacturer=device_data.get("device_make", "Unknown"),
-            model=device_data.get("device_model"),
-        )
+        link = {}
         if account_id:
             # `via_device` is deprecated (removed in HA 2027.8): the link now
             # needs the registry id of the child's device. The account sensors
             # fill in its name and model; creating it bare here only
             # guarantees it exists whatever the order entities are added in.
+            # Passed to the constructor: since 2026.12 DeviceInfo is a
+            # dataclass and setting it as a key stops working in 2027.12.
             parent = dr.async_get(self.hass).async_get_or_create(
                 config_entry_id=self.coordinator.entry.entry_id,
                 identifiers={(DOMAIN, account_id)},
             )
-            info["via_device_id"] = parent.id
-        return info
+            link["via_device_id"] = parent.id
+        return DeviceInfo(
+            identifiers={(DOMAIN, self._device_id)},
+            name=device_data.get(ATTR_DEVICE_NAME, "Unknown Device"),
+            manufacturer=device_data.get("device_make", "Unknown"),
+            model=device_data.get("device_model"),
+            **link,
+        )
 
 
 class FamilySafetyScreenTimeSensor(FamilySafetyAccountSensor):
