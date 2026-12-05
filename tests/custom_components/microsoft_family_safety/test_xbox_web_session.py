@@ -372,6 +372,101 @@ async def test_a_failing_notification_still_runs_the_session_check(make_coordina
     assert coord._create_auth_notification.await_count == 2
 
 
+def _prepare_poll(coord, account_ids):
+    """Make _async_update_data runnable with fake accounts and no I/O."""
+    coord.web_api = None
+    coord.api = SimpleNamespace(
+        accounts=[
+            SimpleNamespace(user_id=account_id, devices=[]) for account_id in account_ids
+        ],
+        update=AsyncMock(),
+        pending_requests=[],
+    )
+    coord._transform_account_data = lambda account: (account.user_id, {"devices": []})
+    coord._async_load_web_cookies = AsyncMock()
+    coord._async_try_silent_xbox_link = AsyncMock()
+    coord._async_fetch_xapprove = AsyncMock(return_value=None)
+    coord._async_rewarm_dropped_family_context = AsyncMock()
+    coord._async_track_family_context = AsyncMock()
+    coord._async_withdraw_unneeded_reauth = AsyncMock()
+    coord._async_sync_roster_notification = AsyncMock()
+    coord._async_persist_current_auth = AsyncMock()
+
+
+async def test_poll_keeps_the_per_child_order_for_a_non_mobile_only_entry(make_coordinator):
+    # Covers the `not self._mobile_only` path (no real web session here:
+    # _prepare_poll sets web_api = None). A later child must not start before
+    # this child's session side effects have run.
+    coord = make_coordinator()
+    assert not coord._mobile_only
+    _prepare_poll(coord, ["1", "2"])
+    order = []
+    read_data = {}
+
+    async def reads(account_id):
+        web_data = {"screentime_policy": None, "web_session_expired": False}
+        read_data[account_id] = web_data
+        order.append(("reads", account_id))
+        return web_data
+
+    async def apply(account_id, screentime, expired):
+        # Production apply_session() passes the popped flag; the value, not the
+        # key, must reach the side effects.
+        assert expired is False
+        order.append(("apply", account_id))
+
+    async def schedule(account_id):
+        order.append(("xbox", account_id))
+        return None
+
+    coord._async_fetch_web_reads = reads
+    coord._async_apply_web_session_state = apply
+    coord._async_fetch_xbox_schedule = schedule
+
+    data = await coord._async_update_data()
+
+    assert order == [
+        ("reads", "1"), ("apply", "1"), ("xbox", "1"),
+        ("reads", "2"), ("apply", "2"), ("xbox", "2"),
+    ]
+    # Non-mobile entries always carry the key, None when the read failed.
+    assert data["accounts"]["1"]["xbox_screentime_policy"] is None
+    # The transient flag is consumed by apply_session(): it must neither stay
+    # on the dict the reads returned nor leak into the account data.
+    assert "web_session_expired" not in read_data["1"]
+    assert "web_session_expired" not in data["accounts"]["1"]
+
+
+async def test_poll_gathers_a_mobile_only_entry_and_skips_the_xbox_read(make_coordinator):
+    coord = make_coordinator(xbox=False)
+    assert coord._mobile_only
+    _prepare_poll(coord, ["1", "2"])
+    order = []
+    read_data = {}
+
+    async def reads(account_id):
+        web_data = {"screentime_policy": None, "web_session_expired": False}
+        read_data[account_id] = web_data
+        order.append(("reads", account_id))
+        return web_data
+
+    async def apply(account_id, screentime, expired):
+        assert expired is False
+        order.append(("apply", account_id))
+
+    coord._async_fetch_web_reads = reads
+    coord._async_apply_web_session_state = apply
+    coord._async_fetch_xbox_schedule = AsyncMock()
+
+    data = await coord._async_update_data()
+
+    assert order == [("reads", "1"), ("reads", "2"), ("apply", "1"), ("apply", "2")]
+    coord._async_fetch_xbox_schedule.assert_not_called()
+    assert "xbox_screentime_policy" not in data["accounts"]["1"]
+    assert "web_session_expired" not in read_data["1"]
+    assert "web_session_expired" not in data["accounts"]["1"]
+
+
 @pytest.mark.parametrize("outcome", ["timeout", "error", "unavailable"])
 async def test_failed_bootstrap_backs_off_both_warm_ups(make_coordinator, outcome):
     coord = make_coordinator()

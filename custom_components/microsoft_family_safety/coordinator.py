@@ -3170,8 +3170,22 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             devices_data: dict[str, Any] = {}
             new_accounts: dict[str, Account] = {}
             new_devices: dict[str, Device] = {}
-            for account in self.api.accounts:
-                account_id, account_data = self._transform_account_data(account)
+
+            async def apply_session(account_id: str, web_data: dict[str, Any]) -> None:
+                """Run this child's session side effects, consuming the flag."""
+                await self._async_apply_web_session_state(
+                    account_id,
+                    web_data.get("screentime_policy"),
+                    web_data.pop("web_session_expired", False),
+                )
+
+            async def record_child(
+                account: Account,
+                account_id: str,
+                account_data: dict[str, Any],
+                web_data: dict[str, Any],
+            ) -> None:
+                """Merge one child's web data, then read its Xbox figures."""
                 accounts_data[account_id] = account_data
                 new_accounts[account_id] = account
                 for device in account.devices:
@@ -3179,21 +3193,6 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     devices_data[device_id] = device_data
                     accounts_data[account_id]["devices"].append(device_id)
                     new_devices[device_id] = device
-                # Reads first, then the session side effects, then the Xbox
-                # schedule: the order this child's web data always ran in.
-                web_data = await self._async_fetch_web_reads(account_id)
-                await self._async_apply_web_session_state(
-                    account_id,
-                    web_data.get("screentime_policy"),
-                    web_data.pop("web_session_expired", False),
-                )
-                if not self._mobile_only:
-                    # Always set for entries with a web session, None on a
-                    # failed read, exactly as before. Mobile-only entries never
-                    # reached this read and do not carry the key.
-                    web_data["xbox_screentime_policy"] = (
-                        await self._async_fetch_xbox_schedule(account_id)
-                    )
                 # A transient failure of one private web endpoint must not turn
                 # an otherwise healthy entity into `unknown` for the next poll.
                 # Keep the previous successful value in memory until Microsoft
@@ -3277,6 +3276,44 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 accounts_data[account_id]["xbox_policy"] = (
                     xbox_policy if xbox_policy is not None else previous.get("xbox_policy")
                 )
+
+            transformed = [
+                (account, *self._transform_account_data(account))
+                for account in self.api.accounts
+            ]
+            if self._mobile_only:
+                # Mobile-only entries have no web session at all: no cookies
+                # are loaded and a web request returns NO_WEB_SESSION before it
+                # is sent, so the per-child reads cannot race the session state
+                # and can run together. One child used to wait ~5 s for the
+                # previous one (#100).
+                web_results = await asyncio.gather(
+                    *(
+                        self._async_fetch_web_reads(account_id)
+                        for _, account_id, _ in transformed
+                    )
+                )
+                for (account, account_id, account_data), web_data in zip(
+                    transformed, web_results
+                ):
+                    await apply_session(account_id, web_data)
+                    await record_child(account, account_id, account_data, web_data)
+            else:
+                # One child at a time, in the original order: reads, session
+                # side effects, Xbox schedule, merge. Gathering these would let
+                # the next child's requests overwrite the shared session state
+                # (web_session_state / last_web_error_code, set by every
+                # _web_request) before this child's session check reads it, and
+                # _warm_family_context() has no lock. A later child succeeding
+                # after an earlier child's LOGIN_REDIRECT would then drop that
+                # child's reauth for the poll.
+                for account, account_id, account_data in transformed:
+                    web_data = await self._async_fetch_web_reads(account_id)
+                    await apply_session(account_id, web_data)
+                    web_data["xbox_screentime_policy"] = (
+                        await self._async_fetch_xbox_schedule(account_id)
+                    )
+                    await record_child(account, account_id, account_data, web_data)
             await self._async_rewarm_dropped_family_context()
             await self._async_track_family_context()
             await self._async_withdraw_unneeded_reauth()
