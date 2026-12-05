@@ -313,11 +313,63 @@ async def test_schedule_read_keeps_a_pending_family_reauth_notification(make_coo
     coord.web_api = AsyncMock()
     coord._fetch_screentime_policy = AsyncMock(return_value={"dailyRestrictions": {}})
     coord._reauth_reason = "family_context_auth_required"
-    await coord._fetch_web_api_data("1")
+
+    async def refresh():
+        """One child's reads, then its session side effects, as polled."""
+        web_data = await coord._async_fetch_web_reads("1")
+        await coord._async_apply_web_session_state(
+            "1", web_data["screentime_policy"], web_data["web_session_expired"]
+        )
+
+    await refresh()
     coord._dismiss_auth_notification.assert_not_called()
     coord._reauth_reason = None
-    await coord._fetch_web_api_data("1")
+    await refresh()
     coord._dismiss_auth_notification.assert_awaited()
+
+
+async def test_a_failed_schedule_read_still_checks_the_session(make_coordinator):
+    # Regression: web_session_expired used to be computed after the read, so a
+    # raising screen-time read dropped it and the final session check never ran.
+    coord = make_coordinator()
+    coord._fetch_screentime_policy = AsyncMock(side_effect=RuntimeError("boom"))
+    coord.web_api = SimpleNamespace(
+        web_session_state="expired",
+        last_web_error_code="LOGIN_REDIRECT",
+        mobile_schedule_ok=False,  # keeps _web_session_needed true
+        get_web_browsing_settings=AsyncMock(return_value=None),
+        get_content_settings=AsyncMock(return_value=None),
+        get_app_limits_enabled=AsyncMock(return_value=None),
+        get_web_activity=AsyncMock(return_value=None),
+    )
+
+    web_data = await coord._async_fetch_web_reads("1")
+    assert web_data["web_session_expired"] is False
+    assert web_data["screentime_policy"] is None
+
+    await coord._async_apply_web_session_state(
+        "1", web_data["screentime_policy"], web_data["web_session_expired"]
+    )
+    coord._create_auth_notification.assert_awaited_once()
+    coord._request_reauth.assert_called_once_with("web_session_expired")
+
+
+async def test_a_failing_notification_still_runs_the_session_check(make_coordinator):
+    # A notification service failure stays a debug line, and the final check
+    # below it still runs: the two blocks have their own try/except.
+    coord = make_coordinator()
+    coord.web_api = SimpleNamespace(
+        web_session_state="expired",
+        last_web_error_code="LOGIN_REDIRECT",
+        mobile_schedule_ok=False,
+    )
+    coord._create_auth_notification = AsyncMock(side_effect=RuntimeError("no service"))
+
+    await coord._async_apply_web_session_state("1", None, True)
+
+    # Once from the notification branch (screentime is None and expired), once
+    # from the session check that follows despite the failure.
+    assert coord._create_auth_notification.await_count == 2
 
 
 @pytest.mark.parametrize("outcome", ["timeout", "error", "unavailable"])
