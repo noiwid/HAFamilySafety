@@ -112,6 +112,7 @@ _ROSTER_TOLERANCE_PATCH_MARKER = "_hafs_roster_tolerance_patch"
 _APP_PLATFORM_PATCH_MARKER = "_hafs_app_platform_patch"
 _APP_NAME_PATCH_MARKER = "_hafs_app_display_name_patch"
 _V4_OVERRIDES_PATCH_MARKER = "_hafs_v4_overrides_read_patch"
+_PARALLEL_ROSTER_PATCH_MARKER = "_hafs_parallel_roster_patch"
 
 # pyfamilysafety endpoint key for the /v4 overrides read.
 _V4_OVERRIDES_ENDPOINT = "hafs_get_override_device_restrictions_v4"
@@ -932,6 +933,40 @@ def _patch_account_roster_tolerance() -> bool:
     return True
 
 
+def _patch_roster_parallel_members() -> bool:
+    """Load the family members together in ``FamilySafety.create``.
+
+    1.1.2's ``Account.from_dict`` awaits each member's ``update()`` in turn,
+    so a start costs one full per-member load per child (#100), while
+    ``FamilySafety.update`` already gathers them. Same accounts, same order,
+    the first error still propagates.
+    """
+    if getattr(Account.from_dict, _PARALLEL_ROSTER_PATCH_MARKER, False):
+        return False
+
+    async def _patched_from_dict(
+        cls, api: Any, raw_response: dict, experimental: bool
+    ) -> list[Account]:
+        accounts: list[Account] = []
+        for member in raw_response.get("members") or []:
+            if not member.get("isDigitalSafetyEnabled"):
+                continue
+            account = cls(api)
+            account.user_id = member.get("id")
+            account.role = member.get("role")
+            account.profile_picture = member.get("profilePicUrl")
+            account.first_name = member.get("user").get("firstName")
+            account.surname = member.get("user").get("lastName")
+            account.experimental = experimental
+            accounts.append(account)
+        await asyncio.gather(*(account.update() for account in accounts))
+        return accounts
+
+    setattr(_patched_from_dict, _PARALLEL_ROSTER_PATCH_MARKER, True)
+    Account.from_dict = classmethod(_patched_from_dict)
+    return True
+
+
 def apply_patches(hass: HomeAssistant) -> None:
     """Apply the pyfamilysafety compatibility patches (idempotent)."""
     set_shared_session(async_get_clientsession(hass))
@@ -976,6 +1011,9 @@ def apply_patches(hass: HomeAssistant) -> None:
 
     if _patch_v4_overrides_read():
         applied.append("v4 device-limits overrides read")
+
+    if _patch_roster_parallel_members():
+        applied.append("family members loaded together at start")
 
     if applied:
         _LOGGER.debug(

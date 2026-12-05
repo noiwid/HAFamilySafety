@@ -571,3 +571,33 @@ async def test_a_write_answered_with_the_document_makes_the_locks_known(coordina
     await coordinator.async_lock_platform(CHILD, "Windows")
     assert compat.locks_unknown(account) is False
     assert account.blocked_platforms == ["Windows"]
+
+
+async def test_create_loads_the_family_members_together(monkeypatch):
+    """Account.from_dict starts every member's update before any finishes (#100)."""
+    from pyfamilysafety.account import Account
+
+    compat._patch_roster_parallel_members()
+    started: list[str] = []
+    release = asyncio.Event()
+
+    async def _update(self):
+        started.append(self.user_id)
+        await release.wait()
+
+    monkeypatch.setattr(Account, "update", _update)
+    roster = {
+        "members": [
+            {"id": CHILD, "isDigitalSafetyEnabled": True, "user": {"firstName": "A", "lastName": "B"}},
+            {"id": "parent", "isDigitalSafetyEnabled": False, "user": {}},
+            {"id": OTHER_CHILD, "isDigitalSafetyEnabled": True, "user": {"firstName": "C", "lastName": "D"}},
+        ]
+    }
+    task = asyncio.ensure_future(Account.from_dict(MagicMock(), roster, True))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert started == [CHILD, OTHER_CHILD]
+    release.set()
+    accounts = await task
+    assert [a.user_id for a in accounts] == [CHILD, OTHER_CHILD]
+    assert accounts[1].first_name == "C" and accounts[0].experimental is True
