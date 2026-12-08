@@ -73,9 +73,14 @@ import time
 from typing import Any
 
 import aiohttp
+from datetime import date, time as dt_time
+from urllib.parse import quote_plus
+
+from pyfamilysafety import FamilySafety
 from pyfamilysafety import application as _pfs_application
 from pyfamilysafety import const as _pfs_const
 from pyfamilysafety.account import Account
+from pyfamilysafety.helpers import API_TIMEZONE, localise_datetime
 from pyfamilysafety.api import FamilySafetyAPI
 from pyfamilysafety.authenticator import Authenticator
 from pyfamilysafety.authenticator.const import (
@@ -113,6 +118,8 @@ _APP_PLATFORM_PATCH_MARKER = "_hafs_app_platform_patch"
 _APP_NAME_PATCH_MARKER = "_hafs_app_display_name_patch"
 _V4_OVERRIDES_PATCH_MARKER = "_hafs_v4_overrides_read_patch"
 _PARALLEL_ROSTER_PATCH_MARKER = "_hafs_parallel_roster_patch"
+_PARALLEL_PENDING_PATCH_MARKER = "_hafs_parallel_pending_patch"
+_PARALLEL_USAGE_PATCH_MARKER = "_hafs_parallel_usage_patch"
 
 # pyfamilysafety endpoint key for the /v4 overrides read.
 _V4_OVERRIDES_ENDPOINT = "hafs_get_override_device_restrictions_v4"
@@ -967,6 +974,100 @@ def _patch_roster_parallel_members() -> bool:
     return True
 
 
+def _patch_create_parallel_pending() -> bool:
+    """Read the pending requests while the members load in ``create``.
+
+    1.1.2 reads them only after every member (about 2 s at each start);
+    ``FamilySafety.update`` already gathers them with the members.
+    """
+    if getattr(FamilySafety.create, _PARALLEL_PENDING_PATCH_MARKER, False):
+        return False
+
+    async def _patched_create(
+        cls, token, use_refresh_token: bool = False, experimental: bool = False
+    ) -> FamilySafety:
+        self = cls(await FamilySafetyAPI.create(token, use_refresh_token))
+        self.experimental = experimental
+
+        async def _members() -> None:
+            accounts = await self.api.send_request("get_accounts")
+            self.accounts = await Account.from_dict(
+                self.api, accounts.get("json"), experimental
+            )
+
+        jobs = [_members()]
+        if experimental:
+            jobs.append(self._get_pending_requests())
+        await asyncio.gather(*jobs)
+        return self
+
+    setattr(_patched_create, _PARALLEL_PENDING_PATCH_MARKER, True)
+    FamilySafety.create = classmethod(_patched_create)
+    return True
+
+
+def _patch_parallel_usage_reports() -> bool:
+    """Read the device and app usage reports of a member together.
+
+    1.1.2 sends them one after the other (about 0.7 s per child and poll).
+    Same requests; nothing is stored unless both succeed, as before.
+    """
+    if getattr(Account.get_screentime_usage, _PARALLEL_USAGE_PATCH_MARKER, False):
+        return False
+
+    async def _patched_get_screentime_usage(
+        self: Account,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        device_count: int = 4,
+        platform: str = "ALL",
+    ) -> dict:
+        default = start_time is None or end_time is None
+        if start_time is None:
+            start_time = localise_datetime(
+                datetime.combine(date.today(), dt_time(0, 0, 0), tzinfo=API_TIMEZONE)
+            )
+        if end_time is None:
+            end_time = localise_datetime(
+                datetime.combine(date.today(), dt_time(23, 59, 59), tzinfo=API_TIMEZONE)
+            )
+        begin = quote_plus(start_time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        end = quote_plus(end_time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        headers = {"Plat-Info": platform}
+        device_usage, application_usage = await asyncio.gather(
+            self._api.send_request(
+                endpoint="get_user_device_screentime_usage",
+                headers=headers,
+                USER_ID=self.user_id,
+                BEGIN_TIME=begin,
+                END_TIME=end,
+                DEVICE_COUNT=device_count,
+            ),
+            self._api.send_request(
+                endpoint="get_user_app_screentime_usage",
+                headers=headers,
+                USER_ID=self.user_id,
+                BEGIN_TIME=begin,
+                END_TIME=end,
+            ),
+        )
+        if not default:
+            return {
+                "devices": device_usage.get("json"),
+                "applications": application_usage.get("json"),
+            }
+        self.screentime_usage = device_usage.get("json")
+        aggregates = self.screentime_usage["deviceUsageAggregates"]
+        self.today_screentime_usage = aggregates["totalScreenTime"]
+        self.average_screentime_usage = aggregates["dailyAverage"]
+        self.application_usage = application_usage.get("json")
+        return self.screentime_usage
+
+    setattr(_patched_get_screentime_usage, _PARALLEL_USAGE_PATCH_MARKER, True)
+    Account.get_screentime_usage = _patched_get_screentime_usage
+    return True
+
+
 def apply_patches(hass: HomeAssistant) -> None:
     """Apply the pyfamilysafety compatibility patches (idempotent)."""
     set_shared_session(async_get_clientsession(hass))
@@ -1014,6 +1115,12 @@ def apply_patches(hass: HomeAssistant) -> None:
 
     if _patch_roster_parallel_members():
         applied.append("family members loaded together at start")
+
+    if _patch_create_parallel_pending():
+        applied.append("pending requests read during the start")
+
+    if _patch_parallel_usage_reports():
+        applied.append("device and app usage reports read together")
 
     if applied:
         _LOGGER.debug(

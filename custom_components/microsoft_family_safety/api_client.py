@@ -494,7 +494,10 @@ class FamilySafetyWebAPI:
             try:
                 return await do_request()
             except FamilySafetyWebAPIError as err:
-                if "status 401" not in str(err) and "status 403" not in str(err):
+                # Only 401 means an expired token. A 403 is a refusal (e.g. the
+                # web activity report of a child without Edge data): refreshing
+                # for it rotated the refresh token every 30 min for nothing.
+                if "status 401" not in str(err):
                     raise
                 await self._authenticator.perform_refresh()
                 headers.update(self._build_headers())

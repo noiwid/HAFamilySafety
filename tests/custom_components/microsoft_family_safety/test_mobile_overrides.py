@@ -601,3 +601,83 @@ async def test_create_loads_the_family_members_together(monkeypatch):
     accounts = await task
     assert [a.user_id for a in accounts] == [CHILD, OTHER_CHILD]
     assert accounts[1].first_name == "C" and accounts[0].experimental is True
+
+
+async def test_create_reads_the_pending_requests_while_the_members_load(monkeypatch):
+    """FamilySafety.create starts the pending read before the members finish (#100)."""
+    from pyfamilysafety import FamilySafety
+    from pyfamilysafety.account import Account
+
+    compat._patch_create_parallel_pending()
+    release = asyncio.Event()
+    started: list[str] = []
+
+    async def _from_dict(cls, api, raw, experimental):
+        started.append("members")
+        await release.wait()
+        return ["account"]
+
+    async def _pending(self):
+        started.append("pending")
+        self.pending_requests = ["req"]
+
+    api = MagicMock()
+    api.send_request = AsyncMock(return_value={"json": {"members": []}})
+    monkeypatch.setattr(Account, "from_dict", classmethod(_from_dict))
+    monkeypatch.setattr(FamilySafety, "_get_pending_requests", _pending)
+    monkeypatch.setattr(
+        "custom_components.microsoft_family_safety._pyfamilysafety_compat."
+        "FamilySafetyAPI.create",
+        AsyncMock(return_value=api),
+    )
+    task = asyncio.ensure_future(FamilySafety.create("token", True, True))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert started == ["members", "pending"]
+    release.set()
+    family = await task
+    assert family.accounts == ["account"] and family.pending_requests == ["req"]
+    assert family.experimental is True
+
+
+async def test_usage_reports_are_read_together_and_stored_only_together():
+    """Both usage reports start at once; a failure stores neither (#100)."""
+    from pyfamilysafety.account import Account
+    from pyfamilysafety.exceptions import HttpException
+
+    compat._patch_parallel_usage_reports()
+    release = asyncio.Event()
+    started: list[str] = []
+
+    async def _send(endpoint, **kwargs):
+        started.append(endpoint)
+        await release.wait()
+        if endpoint == "get_user_device_screentime_usage":
+            return {"json": {"deviceUsageAggregates": {"totalScreenTime": 5, "dailyAverage": 3}}}
+        return {"json": {"appActivity": []}}
+
+    account = Account(MagicMock())
+    account.user_id = CHILD
+    account._api.send_request = _send
+    task = asyncio.ensure_future(account.get_screentime_usage())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert sorted(started) == ["get_user_app_screentime_usage", "get_user_device_screentime_usage"]
+    release.set()
+    await task
+    assert account.today_screentime_usage == 5
+    assert account.application_usage == {"appActivity": []}
+
+    failing = Account(MagicMock())
+    failing.user_id = CHILD
+    failing.screentime_usage = failing.application_usage = None
+
+    async def _fail(endpoint, **kwargs):
+        if endpoint == "get_user_app_screentime_usage":
+            raise HttpException("boom")
+        return {"json": {"deviceUsageAggregates": {"totalScreenTime": 1, "dailyAverage": 1}}}
+
+    failing._api.send_request = _fail
+    with pytest.raises(HttpException):
+        await failing.get_screentime_usage()
+    assert failing.screentime_usage is None and failing.application_usage is None
