@@ -2757,38 +2757,34 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         if not self.web_api:
             return result
-        # These three endpoints are independent: run them together instead of
-        # one after the other. ContentRestrictions is still a pyfamilysafety
-        # 1.1.2 mobile endpoint, and a failure stays non-fatal because Microsoft
+        # These endpoints are independent: run them together instead of one
+        # after the other (#100). A failure stays non-fatal because Microsoft
         # can gate individual private endpoints independently.
-        web_browsing, content_settings, app_limits = await asyncio.gather(
-            self.web_api.get_web_browsing_settings(account_id),
-            self.web_api.get_content_settings(account_id),
-            self.web_api.get_app_limits_enabled(account_id),
-            return_exceptions=True,
-        )
-        for key, value, label in (
-            ("web_browsing", web_browsing, "web browsing settings"),
-            ("content_settings", content_settings, "content settings"),
-            ("app_limits_enabled", app_limits, "the app limits switch"),
-        ):
+        reads = [
+            ("web_browsing", "web browsing settings",
+             self.web_api.get_web_browsing_settings(account_id)),
+            ("content_settings", "content settings",
+             self.web_api.get_content_settings(account_id)),
+            ("app_limits_enabled", "the app limits switch",
+             self.web_api.get_app_limits_enabled(account_id)),
+            ("screentime_policy", "screen time policy",
+             self._fetch_screentime_policy(account_id)),
+        ]
+        if time.monotonic() >= self._web_activity_next.get(account_id, 0.0):
+            self._web_activity_next[account_id] = time.monotonic() + 1800
+            reads.append(
+                ("web_activity", "web activity", self.web_api.get_web_activity(account_id))
+            )
+        values = await asyncio.gather(*(r[2] for r in reads), return_exceptions=True)
+        for (key, label, _), value in zip(reads, values):
             if isinstance(value, asyncio.CancelledError):
                 raise value
             if isinstance(value, Exception):
                 _LOGGER.debug("Could not fetch %s: %r", label, value)
             else:
                 result[key] = value
-        if time.monotonic() >= self._web_activity_next.get(account_id, 0.0):
-            self._web_activity_next[account_id] = time.monotonic() + 1800
-            try:
-                result["web_activity"] = await self.web_api.get_web_activity(account_id)
-            except Exception as err:
-                _LOGGER.debug("Could not fetch web activity: %r", err)
-        try:
-            screentime = await self._fetch_screentime_policy(account_id)
-            # Keep False when the read raised: there is no fresh schedule to
-            # judge the session against, exactly as before.
-            result["screentime_policy"] = screentime
+        if not isinstance(values[3], Exception):
+            # Judged only after a schedule read that did not raise, as before.
             result["web_session_expired"] = (
                 False
                 if self._mobile_only
@@ -2796,8 +2792,6 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if self._native_web_auth
                 else self._addon_client.last_error_code == "LOGIN_REDIRECT"
             )
-        except Exception as err:
-            _LOGGER.debug("Could not fetch screen time policy: %r", err)
         return result
 
     async def _async_fetch_xbox_schedule(self, account_id: str) -> dict | None:

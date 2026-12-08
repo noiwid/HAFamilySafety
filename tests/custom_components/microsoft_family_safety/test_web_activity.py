@@ -143,3 +143,60 @@ def test_blocked_attempts_are_listed_by_url() -> None:
 def test_no_report_has_no_blocked_attempts() -> None:
     assert summarize_web_activity(None, None)["blocked_sites"] == []
     assert summarize_web_activity(WEB, SEARCH)["blocked_sites"] == []
+
+
+class _Resp:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        return None
+
+    async def text(self) -> str:
+        return ""
+
+
+class _Session:
+    closed = False
+
+    def __init__(self, statuses: list[int]) -> None:
+        self.statuses = statuses
+        self.calls = 0
+
+    def request(self, *args, **kwargs) -> _Resp:
+        self.calls += 1
+        return _Resp(self.statuses.pop(0))
+
+
+async def _client(statuses: list[int]):
+    from unittest.mock import MagicMock
+
+    auth = MagicMock(refresh_token="r", access_token="t")
+    auth.perform_refresh = AsyncMock()
+    api = FamilySafetyWebAPI(authenticator=auth)
+    api._session = _Session(statuses)
+    api._ensure_auth = AsyncMock()
+    return api, auth
+
+
+async def test_a_403_is_not_retried_with_a_new_token() -> None:
+    """A refusal is not an expired token: no refresh, no second request."""
+    api, auth = await _client([403])
+    try:
+        await api._request("GET", "/v1/activityreport/webactivity/1")
+    except FamilySafetyWebAPIError as err:
+        assert "status 403" in str(err)
+    else:
+        raise AssertionError("403 should raise")
+    auth.perform_refresh.assert_not_awaited()
+    assert api._session.calls == 1
+
+
+async def test_a_401_refreshes_the_token_and_retries_once() -> None:
+    api, auth = await _client([401, 204])
+    assert await api._request("GET", "/v1/x") is None
+    auth.perform_refresh.assert_awaited_once()
+    assert api._session.calls == 2
