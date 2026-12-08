@@ -20,5 +20,5 @@
   "requirements": [
     "pyfamilysafety==1.1.2"
   ],
-  "version": "2.3.2rc1"
+  "version": "2.3.2"
 }
