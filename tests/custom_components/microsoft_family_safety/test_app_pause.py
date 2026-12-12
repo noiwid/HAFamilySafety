@@ -411,7 +411,8 @@ def test_platform_of_an_app_id():
     assert app_platform("appx:windowsplt:Example.App_abc") == "windows"
     assert app_platform("x:windowsplt:Example.App_abc") == "windows"
     assert app_platform("win32:example.exe") == "windows"
-    assert app_platform("a:com.example") is None
+    assert app_platform("a:com.example") == "mobile"
+    assert app_platform("other:com.example") is None
 
 
 def test_read_entry():
@@ -779,3 +780,69 @@ async def test_pause_and_resume_take_the_child_by_entity(hass, rig, monkeypatch)
     )
     assert resumed["resumed"] == ["x:racing"]
     assert seen == [entity, entity]
+
+
+def _mobile_app(rig, *, blocked: bool) -> tuple[str, object]:
+    """An Android app with a limit, as the Mobile report is assumed to list it."""
+    _, apps, api, _ = rig
+    app_id = "a:com.example.game"
+    state = "BlockedAlways" if blocked else "NotBlocked"
+    apps[app_id] = SimpleNamespace(blocked=blocked)
+    api.entries[app_id] = _entry(
+        app_id, "Game", block_state=state, policy=_limit_policy(app_id, "Game", state)
+    )
+    return app_id, _plain_calls(apps)
+
+
+async def test_unblocking_a_mobile_app_with_a_limit_keeps_it(hass, rig):
+    coord, _, api, _ = rig
+    app_id, plain = _mobile_app(rig, blocked=True)
+    await coord.async_unblock_app(CHILD, app_id)
+    assert plain() == []
+    assert [(a, p, b["blockState"]) for a, p, b in api.writes] == [(app_id, "mobile", "NotBlocked")]
+    assert api.entries[app_id]["policy"] == _limit_policy(app_id, "Game")
+
+
+async def test_blocking_a_mobile_app_with_a_limit_keeps_it(hass, rig):
+    coord, _, api, _ = rig
+    app_id, plain = _mobile_app(rig, blocked=False)
+    await coord.async_block_app(CHILD, app_id)
+    assert plain() == []
+    assert api.entries[app_id]["policy"] == _limit_policy(app_id, "Game", "BlockedAlways")
+
+
+@pytest.mark.parametrize("failure", ["read", "missing", "write"])
+async def test_unblocking_a_mobile_app_falls_back_to_the_plain_unblock(hass, rig, failure):
+    """Mobile reads and writes are unverified: any failure unblocks as before."""
+    coord, _, api, _ = rig
+    app_id, plain = _mobile_app(rig, blocked=True)
+    if failure == "read":
+        api.read_error = _error(400)
+    elif failure == "missing":
+        del api.entries[app_id]
+    else:
+        api.write_error = _error(400)
+    await coord.async_unblock_app(CHILD, app_id)
+    assert plain() == [(app_id, "unblock_app")]
+    assert api.writes == []
+
+
+@pytest.mark.parametrize("failure", ["read", "write"])
+async def test_blocking_a_mobile_app_falls_back_to_the_plain_block(hass, rig, failure):
+    coord, _, api, _ = rig
+    app_id, plain = _mobile_app(rig, blocked=False)
+    if failure == "read":
+        api.read_error = _error(400)
+    else:
+        api.write_error = _error(400)
+    await coord.async_block_app(CHILD, app_id)
+    assert plain() == [(app_id, "block_app")]
+    assert api.writes == []
+
+
+async def test_pausing_a_mobile_app_is_still_skipped(hass, rig):
+    coord, _, api, _ = rig
+    app_id, _ = _mobile_app(rig, blocked=False)
+    result = await coord.async_pause_app(CHILD, [app_id])
+    assert result["skipped"] == {app_id: "not a Windows or Xbox app"}
+    assert api.writes == []
