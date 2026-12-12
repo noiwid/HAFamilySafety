@@ -82,6 +82,11 @@ UNREADABLE = "policy_unreadable"
 ALREADY_BLOCKED = "already blocked"
 
 
+# Android/iOS apps: their limit is kept on a best-effort basis, any failure
+# falls back to the plain block_app/unblock_app write (never verified live).
+MOBILE = "mobile"
+
+
 def app_platform(app_id: str) -> str | None:
     """The Plat-Info platform of an app id, None for other apps."""
     app_id = app_id.lower()
@@ -91,6 +96,8 @@ def app_platform(app_id: str) -> str | None:
         return "windows"
     if app_id.startswith("x:"):
         return "xbox"
+    if app_id.startswith("a:"):
+        return "mobile"
     return None
 
 
@@ -360,7 +367,8 @@ class AppPauser:
             saved = self._data.setdefault(account_id, {})
             todo: list[str] = []
             for app_id in dict.fromkeys(apps):
-                if app_platform(app_id) is None:
+                # Mobile reads are unverified: pausing one could not be undone safely.
+                if app_platform(app_id) in (None, "mobile"):
                     skipped[app_id] = "not a Windows or Xbox app"
                 elif app_id not in saved and coordinator.get_application(
                     account_id, app_id
@@ -604,6 +612,8 @@ class AppPauser:
             async with self._lock:
                 now = (await self._async_read(coordinator, account_id, [app_id]))[app_id]
                 if now is None:
+                    if platform == MOBILE:
+                        return False
                     raise HomeAssistantError(f"block_app failed: {app_id}: {UNREADABLE}")
                 if now["block"] == BLOCKED:
                     return True
@@ -620,6 +630,9 @@ class AppPauser:
                         blocked=True,
                     )
                 except Exception as err:  # noqa: BLE001 - one service call, one app
+                    if platform == MOBILE:
+                        _LOGGER.warning("Keeping the limit of %s failed, blocking it plainly: %s", app_id, err)
+                        return False
                     raise HomeAssistantError(
                         f"block_app failed: {app_id}: {err}"[:500]
                     ) from err
@@ -638,6 +651,8 @@ class AppPauser:
         """
         now = (await self._async_read(coordinator, account_id, [app_id]))[app_id]
         if now is None:
+            if platform == MOBILE:
+                return False
             raise HomeAssistantError(f"unblock_app failed: {app_id}: {UNREADABLE}")
         if now["block"] == NOT_BLOCKED:
             return True
@@ -654,6 +669,9 @@ class AppPauser:
                 blocked=False,
             )
         except Exception as err:  # noqa: BLE001 - one service call, one app
+            if platform == MOBILE:
+                _LOGGER.warning("Keeping the limit of %s failed, unblocking it plainly: %s", app_id, err)
+                return False
             raise HomeAssistantError(
                 f"unblock_app failed: {app_id}: {err}"[:500]
             ) from err
