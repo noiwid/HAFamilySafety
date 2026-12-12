@@ -10,6 +10,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+import aiohttp
+
 from pyfamilysafety import FamilySafety
 from pyfamilysafety.account import Account
 from pyfamilysafety.application import Application
@@ -90,6 +92,12 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _is_network_error(err: BaseException) -> bool:
+    """True for a timeout or connection failure, also when wrapped by api_client."""
+    network = (asyncio.TimeoutError, aiohttp.ClientError)
+    return isinstance(err, network) or isinstance(err.__cause__, network)
 STORAGE_KEY = f"{DOMAIN}.saved_screentime"
 STORAGE_VERSION = 1
 #: The lock or extra time that lock_platform replaced, per child and platform.
@@ -255,6 +263,8 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._accounts: dict[str, Account] = {}
         self._devices: dict[str, Device] = {}
         self._is_retrying_auth = False
+        # Set when the last mobile schedule write failed at network level.
+        self._mobile_write_unreachable = False
         self._saved_screentime: dict[str, dict[str, Any]] = {}
         #: Accounts whose restore point this coordinator deliberately released
         #: after a fully successful unlock. Only these may be removed from the
@@ -1398,13 +1408,15 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _set_screentime_allowance(
         self, child_id: str, day_of_week: int, hours: int, minutes: int
     ) -> bool:
+        self._mobile_write_unreachable = False
         if self.web_api is not None:
             try:
                 return await self.web_api.set_mobile_screentime_allowance(
                     child_id, day_of_week, hours, minutes
                 )
             except Exception as err:  # noqa: BLE001 - fall back to the web path
-                _LOGGER.warning("Mobile screen-time allowance update failed, trying web: %s", err)
+                self._mobile_write_unreachable = _is_network_error(err)
+                _LOGGER.warning("Mobile screen-time allowance update failed, trying web: %r", err)
         if self._native_web_auth or self._mobile_only:
             if self.web_api is None:
                 raise RuntimeError("Web API not initialized")
@@ -1418,13 +1430,15 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _set_screentime_intervals(
         self, child_id: str, day_of_week: int, allowed_intervals: list[bool]
     ) -> bool:
+        self._mobile_write_unreachable = False
         if self.web_api is not None:
             try:
                 return await self.web_api.set_mobile_screentime_intervals(
                     child_id, day_of_week, allowed_intervals
                 )
             except Exception as err:  # noqa: BLE001 - fall back to the web path
-                _LOGGER.warning("Mobile screen-time interval update failed, trying web: %s", err)
+                self._mobile_write_unreachable = _is_network_error(err)
+                _LOGGER.warning("Mobile screen-time interval update failed, trying web: %r", err)
         if self._native_web_auth or self._mobile_only:
             if self.web_api is None:
                 raise RuntimeError("Web API not initialized")
@@ -2464,7 +2478,9 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except Exception as err:
                 failures += 1
                 _LOGGER.warning("Could not %s day %d: %s", operation, day_index, err)
-                if self._is_transient_web_failure():
+                # Mobile unreachable and the web fallback failed too: each further
+                # day would wait out the mobile timeout again.
+                if self._is_transient_web_failure() or self._mobile_write_unreachable:
                     failures = 7 - day_index
                     _LOGGER.warning(
                         "Stopping %s for account %s after day %d: Microsoft is not "

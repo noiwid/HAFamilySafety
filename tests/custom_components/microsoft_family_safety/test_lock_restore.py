@@ -210,3 +210,31 @@ async def test_lock_and_unlock_do_not_interleave(coordinator):
     await unlock_task
     assert [h for _, h, _ in web.allowances] == [0] * 7 + [2] * 7
 
+
+
+@pytest.mark.parametrize(
+    ("mobile_error", "expected_calls"),
+    [(asyncio.TimeoutError(), 1), (RuntimeError("status 400"), 7)],
+)
+async def test_write_week_stops_when_mobile_is_unreachable(
+    coordinator, mobile_error, expected_calls
+):
+    """A mobile timeout with no working web fallback stops the week (D-006)."""
+    calls = []
+
+    async def mobile_allowance(*args):
+        calls.append(args)
+        raise mobile_error
+
+    async def web_allowance(*args):
+        raise RuntimeError("no web cookies")
+
+    coordinator.web_api.set_mobile_screentime_allowance = mobile_allowance
+    coordinator.web_api.set_screentime_allowance = web_allowance
+    coordinator._mobile_only = True
+    coordinator._set_screentime_allowance = (
+        FamilySafetyDataUpdateCoordinator._set_screentime_allowance.__get__(coordinator)
+    )
+    with pytest.raises(UpdateFailed):
+        await coordinator._write_week(CHILD, [(2, 0, SLOTS)] * 7, "lock")
+    assert len(calls) == expected_calls
