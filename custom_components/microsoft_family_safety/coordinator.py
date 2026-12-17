@@ -33,6 +33,7 @@ from homeassistant.util import dt as dt_util
 
 from ._pyfamilysafety_compat import (
     _WEB_BACKOFF_SECONDS,
+    TokenRefreshUnavailable,
     apply_patches,
     is_stale_roster_error,
     locks_unknown,
@@ -540,6 +541,8 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # refresh. Persist a rotated token immediately so even a restart
             # during the first data poll can recover with the newest credential.
             await self._async_persist_current_auth()
+        except TokenRefreshUnavailable as err:
+            raise UpdateFailed(f"Microsoft sign-in service unavailable: {err}") from err
         except HttpException as err:
             text = str(err).lower()
             # A roster resolution 404 is NOT an auth problem. Microsoft returns
@@ -3333,6 +3336,10 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             pending = getattr(self.api, "pending_requests", None) or []
             self._is_retrying_auth = False
             return {"accounts": accounts_data, "devices": devices_data, "pending_requests": pending}
+        except TokenRefreshUnavailable as err:
+            # Microsoft's sign-in service is down or garbled: not a refused
+            # sign-in. Fail this poll; the next one tries again.
+            raise UpdateFailed(f"Microsoft sign-in service unavailable: {err}") from err
         except HttpException as err:
             if "401" in str(err) or "authentication" in str(err).lower():
                 if not self._is_retrying_auth:

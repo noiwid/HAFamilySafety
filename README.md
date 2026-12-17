@@ -225,6 +225,8 @@ Microsoft sessions expire. The account page session lapses about once a day; sin
 
 Since 2.0.20 a dead web session no longer triggers a reauthentication on its own as long as the schedules answer through the mobile API: only the Xbox features stop working. Without Xbox, the web session is not used at all and only an expired mobile token can ask you to sign in again.
 
+An outage of Microsoft's sign-in service (an error 5xx, throttling, a timeout or a garbled answer when the mobile token is refreshed) does not ask you to sign in again either: the update fails and is tried again at the next one. Only Microsoft refusing the token itself (`invalid_grant`) starts a reauthentication.
+
 Reauthentication must use the **same Microsoft account** — signing in with a different one aborts with *"A different Microsoft account was used"*.
 
 #### Daily sign-in on some accounts, and a community workaround

@@ -105,6 +105,31 @@ from .mobile_overrides import (
 
 _LOGGER = logging.getLogger(__name__)
 
+
+class TokenRefreshUnavailable(HttpException):
+    """Microsoft's token endpoint gave no usable answer, and did not refuse the grant.
+
+    A 5xx, a throttle, a timeout, a dropped connection or a garbled answer:
+    the sign-in is not known to be bad, so this is no reason to
+    reauthenticate (which stops polling until a parent signs in again). The
+    poll fails and is tried again. Only a 400/401 ``invalid_grant`` means the
+    sign-in is gone.
+
+    The message names neither the endpoint nor "auth"/"token": the callers
+    tell errors apart by their text.
+    """
+
+
+#: Token endpoint answers that mean the refresh grant itself is dead.
+_REAUTH_STATUSES = frozenset({400, 401})
+_REAUTH_OAUTH_ERRORS = frozenset({"invalid_grant"})
+
+
+def grant_refused(status: object, error: str | None) -> bool:
+    """Whether a token endpoint answer means the sign-in must be done again."""
+    return status in _REAUTH_STATUSES and error in _REAUTH_OAUTH_ERRORS
+
+
 # Markers so we never double-patch.
 _REQUEST_PATCH_MARKER = "_hafs_shared_session_patch"
 _REFRESH_PATCH_MARKER = "_hafs_refresh_validation_patch"
@@ -284,9 +309,10 @@ async def _patched_perform_refresh(self: Authenticator) -> None:
         async with lock:
             pass
         if authenticator_access_token_expired(self):
-            raise HttpException(
-                "authentication failed: concurrent mobile token refresh "
-                "did not produce a valid access token"
+            # The refresh it waited for failed and raised its own error (a
+            # refused grant there starts the reauthentication).
+            raise TokenRefreshUnavailable(
+                "Microsoft sign-in refresh in progress elsewhere did not finish"
             )
         return
 
@@ -313,12 +339,14 @@ async def _patched_perform_refresh(self: Authenticator) -> None:
                 "Microsoft Family Safety mobile token refresh request failed: %s",
                 type(err).__name__,
             )
-            raise
+            raise TokenRefreshUnavailable(
+                f"Microsoft sign-in service unreachable ({type(err).__name__})"
+            ) from err
 
         status = tokens.get("status")
         payload = tokens.get("json")
         error = _oauth_error(payload)
-        if status != 200 or not isinstance(payload, dict):
+        if grant_refused(status, error):
             _LOGGER.error(
                 "Microsoft Family Safety mobile token refresh rejected: "
                 "status=%s error=%s",
@@ -327,7 +355,18 @@ async def _patched_perform_refresh(self: Authenticator) -> None:
             raise HttpException(
                 "authentication failed during mobile token refresh",
                 status,
-                error or "token_endpoint_rejected",
+                error,
+            )
+        if status != 200 or not isinstance(payload, dict):
+            # A 5xx, a throttle, or anything else that is not a refused
+            # grant: try again later, keep the sign-in.
+            _LOGGER.warning(
+                "Microsoft Family Safety mobile token refresh failed, will retry: "
+                "status=%s error=%s",
+                status, error,
+            )
+            raise TokenRefreshUnavailable(
+                f"Microsoft sign-in service answered status={status}"
             )
 
         access_token = payload.get("access_token")
@@ -339,15 +378,15 @@ async def _patched_perform_refresh(self: Authenticator) -> None:
                 "incomplete response (status=%s)",
                 status,
             )
-            raise HttpException(
-                "authentication failed: incomplete mobile token refresh response"
+            raise TokenRefreshUnavailable(
+                "Microsoft sign-in service gave an incomplete answer"
             )
 
         try:
             expires_seconds = int(expires_in)
         except (TypeError, ValueError) as err:
-            raise HttpException(
-                "authentication failed: invalid mobile token expiry"
+            raise TokenRefreshUnavailable(
+                "Microsoft sign-in service gave an invalid expiry"
             ) from err
 
         _set_access_token(self, str(access_token))
