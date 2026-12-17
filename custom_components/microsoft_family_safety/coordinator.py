@@ -583,9 +583,27 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         return is_stale_roster_error(text)
 
+    @property
+    def _web_session_retired(self) -> bool:
+        """No web session stored, no add-on configured, and Xbox on its own sign-in.
+
+        A reauth of an entry whose Xbox Family Settings link is usable renews
+        the mobile token only and drops the web cookies (config_flow
+        _mobile_only). Nothing then needs the web session, so the add-on is
+        not looked for and no web sign-in is requested. A refused Xbox link
+        ends this: the web session is needed again and asked for as before.
+        """
+        return (
+            not self._has_web_credentials
+            and not (
+                self.entry.options.get(CONF_AUTH_URL) or self.entry.data.get(CONF_AUTH_URL)
+            )
+            and self.xbox_family.usable
+        )
+
     async def _async_load_web_cookies(self) -> None:
         """Prefer cookies captured natively; retain the Playwright add-on fallback."""
-        if self._mobile_only:
+        if self._mobile_only or self._web_session_retired:
             return
         try:
             cookies: list[dict[str, Any]] | None = None
