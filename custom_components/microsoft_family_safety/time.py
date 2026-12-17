@@ -16,6 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import ATTR_FIRST_NAME, ATTR_SURNAME, DAYS, DOMAIN
 from .coordinator import FamilySafetyDataUpdateCoordinator
 from .permissions import async_check_entity_action
+from .screen_time import day_slots, format_window, slots_to_ranges
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -60,17 +61,35 @@ def _intervals_to_start_end(intervals: list[bool]) -> tuple[dt_time | None, dt_t
     return dt_time(start_h, start_m), dt_time(end_h, end_m)
 
 
+def _get_day_data(policy: dict[str, Any] | None, day_key: str) -> dict[str, Any] | None:
+    if not policy or not isinstance(policy, dict):
+        return None
+    daily = policy.get("dailyRestrictions", policy.get("DailyRestrictions"))
+    if not daily or not isinstance(daily, dict):
+        return None
+    day_data = daily.get(day_key, daily.get(day_key.capitalize()))
+    return day_data if isinstance(day_data, dict) else None
+
+
+def _extract_day_windows(
+    policy: dict[str, Any] | None, day_key: str
+) -> list[tuple[int, int]] | None:
+    """Extract all allowed (start_min, end_min) windows for a day."""
+    day_data = _get_day_data(policy, day_key)
+    if day_data is None:
+        return None
+    slots = day_slots(day_data)
+    if slots is None:
+        return None
+    return slots_to_ranges(slots)
+
+
 def _extract_day_times(
     policy: dict[str, Any] | None, day_key: str
 ) -> tuple[dt_time | None, dt_time | None]:
     """Extract start/end time for a day from screentime policy data."""
-    if not policy or not isinstance(policy, dict):
-        return None, None
-    daily = policy.get("dailyRestrictions", policy.get("DailyRestrictions"))
-    if not daily or not isinstance(daily, dict):
-        return None, None
-    day_data = daily.get(day_key, daily.get(day_key.capitalize()))
-    if not day_data or not isinstance(day_data, dict):
+    day_data = _get_day_data(policy, day_key)
+    if day_data is None:
         return None, None
 
     # Try allowedIntervals — can be either:
@@ -202,28 +221,71 @@ class FamilySafetyIntervalTime(CoordinatorEntity, TimeEntity):
         start, end = _extract_day_times(policy, self._day_key)
         return start if self._is_start else end
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose every allowed window of the day as 'HH:MM-HH:MM'."""
+        account_data = self._get_account_data()
+        policy = account_data.get("screentime_policy") if account_data else None
+        ranges = _extract_day_windows(policy, self._day_key)
+        if ranges is None:
+            return {}
+        return {"windows": [format_window(start, end) for start, end in ranges]}
+
     async def async_set_value(self, value: dt_time) -> None:
         """Set the interval start or end time (optimistic update).
 
         When either start or end is changed, we re-send both to the API.
-        The other value is read from the current state.
+        On a day with multiple windows, only the first window's start or the
+        last window's end moves so the gap in between is preserved.
         """
         await async_check_entity_action(self)
         account_data = self._get_account_data()
         policy = account_data.get("screentime_policy") if account_data else None
-        current_start, current_end = _extract_day_times(policy, self._day_key)
+        ranges = _extract_day_windows(policy, self._day_key)
 
-        if self._is_start:
-            start = value
-            end = current_end or dt_time(22, 0)
+        updated_windows: list[tuple[int, int]] | None = None
+        if ranges and len(ranges) > 1:
+            if self._is_start:
+                new_start = (value.hour * 60 + value.minute) // 30 * 30
+                if new_start >= ranges[0][1]:
+                    raise HomeAssistantError(
+                        f"{self._day_key.capitalize()} has multiple allowed windows; "
+                        f"start must be before {format_window(*ranges[0]).split('-')[1]} "
+                        "(use set_screentime_intervals to replace all windows)"
+                    )
+                updated_windows = [(new_start, ranges[0][1]), *ranges[1:]]
+            else:
+                new_end = min(1440, -((value.hour * 60 + value.minute) // -30) * 30)
+                if new_end <= ranges[-1][0]:
+                    raise HomeAssistantError(
+                        f"{self._day_key.capitalize()} has multiple allowed windows; "
+                        f"end must be after {format_window(*ranges[-1]).split('-')[0]} "
+                        "(use set_screentime_intervals to replace all windows)"
+                    )
+                updated_windows = [*ranges[:-1], (ranges[-1][0], new_end)]
+            first_start, first_end = updated_windows[0]
+            start = dt_time(first_start // 60, first_start % 60)
+            end_h, end_m = divmod(first_end, 60)
+            _LOGGER.info(
+                "Setting %s windows for %s to %s",
+                self._day_key,
+                self._account_name,
+                ", ".join(format_window(s, e) for s, e in updated_windows),
+            )
         else:
-            start = current_start or dt_time(7, 0)
-            end = value
+            current_start, current_end = _extract_day_times(policy, self._day_key)
+            if self._is_start:
+                start = value
+                end = current_end or dt_time(22, 0)
+            else:
+                start = current_start or dt_time(7, 0)
+                end = value
+            end_h, end_m = end.hour, end.minute
+            _LOGGER.info(
+                "Setting %s interval for %s to %s-%s",
+                self._day_key, self._account_name, start, end,
+            )
 
-        _LOGGER.info(
-            "Setting %s interval for %s to %s-%s",
-            self._day_key, self._account_name, start, end,
-        )
         # Optimistic: update UI immediately
         self._optimistic_value = value
         self.async_write_ha_state()
@@ -234,8 +296,9 @@ class FamilySafetyIntervalTime(CoordinatorEntity, TimeEntity):
                 self._day_index,
                 start.hour,
                 start.minute,
-                end.hour,
-                end.minute,
+                end_h,
+                end_m,
+                windows=updated_windows,
             )
             self._optimistic_value = None
         except Exception as err:

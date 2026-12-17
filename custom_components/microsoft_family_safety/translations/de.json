@@ -288,7 +288,7 @@
     },
     "set_screentime_intervals": {
       "name": "Bildschirmzeit-Fenster setzen",
-      "description": "Das erlaubte Zeitfenster für Bildschirmzeit an einem Wochentag setzen, für Windows oder für die Xbox (die erlaubten Xbox-Zeiten).",
+      "description": "Ein oder mehrere erlaubte Zeitfenster für Bildschirmzeit an einem Wochentag setzen, für Windows oder für die Xbox (die erlaubten Xbox-Zeiten).",
       "fields": {
         "account_id": {
           "name": "Konto-ID",
@@ -304,19 +304,23 @@
         },
         "start_hour": {
           "name": "Startstunde",
-          "description": "Beginn des erlaubten Zeitfensters (0-23)."
+          "description": "Beginn eines einzelnen erlaubten Zeitfensters (0-23). Nicht zusammen mit \"windows\"."
         },
         "start_minute": {
           "name": "Startminute",
-          "description": "Startminute (0 oder 30)."
+          "description": "Startminute (0 oder 30, Standard 0). Nicht zusammen mit \"windows\"."
         },
         "end_hour": {
           "name": "Endstunde",
-          "description": "Ende des erlaubten Zeitfensters (0-24, 24 = Mitternacht)."
+          "description": "Ende eines einzelnen erlaubten Zeitfensters (0-24, 24 = Mitternacht). Nicht zusammen mit \"windows\"."
         },
         "end_minute": {
           "name": "Endminute",
-          "description": "Endminute (0 oder 30)."
+          "description": "Endminute (0 oder 30, Standard 0). Nicht zusammen mit \"windows\"."
+        },
+        "windows": {
+          "name": "Fenster",
+          "description": "Alle erlaubten Zeitfenster des Tages in Reihenfolge, jeweils \"HH:MM-HH:MM\" zur vollen oder halben Stunde (24:00 = Mitternacht), z. B. [\"00:00-02:00\", \"09:00-23:00\"]. Ersetzt start_hour/end_hour."
         },
         "platform": {
           "name": "Plattform",

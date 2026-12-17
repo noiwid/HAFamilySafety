@@ -59,6 +59,7 @@ from .coordinator import (
     FamilySafetyDataUpdateCoordinator,
 )
 from .permissions import guard_service
+from .screen_time import parse_windows
 from .targeting import child_schema, resolve_account_id
 from ._httpx_web_adapter import apply_httpx_web_transport_patch
 from ._httpx_web_tuning import apply_httpx_web_tuning_patch
@@ -129,13 +130,17 @@ SERVICE_SET_SCREENTIME_LIMIT_SCHEMA = child_schema({
     vol.Optional("platform", default="Windows"): _platform("Windows", "Xbox"),
 })
 
+_WINDOWS = vol.All(cv.ensure_list, [cv.string], vol.Length(min=1))
+
 SERVICE_SET_SCREENTIME_INTERVALS_SCHEMA = child_schema({
     vol.Required("day_of_week"): vol.All(vol.Coerce(int), vol.Range(min=0, max=6)),
-    vol.Required("start_hour"): vol.All(vol.Coerce(int), vol.Range(min=0, max=23)),
-    vol.Optional("start_minute", default=0): vol.In([0, 30]),
+    vol.Optional("start_hour"): vol.All(vol.Coerce(int), vol.Range(min=0, max=23)),
+    vol.Optional("start_minute"): vol.In([0, 30]),
     # 24 = midnight at the end of the day (with end_minute 0).
-    vol.Required("end_hour"): vol.All(vol.Coerce(int), vol.Range(min=0, max=24)),
-    vol.Optional("end_minute", default=0): vol.In([0, 30]),
+    vol.Optional("end_hour"): vol.All(vol.Coerce(int), vol.Range(min=0, max=24)),
+    vol.Optional("end_minute"): vol.In([0, 30]),
+    # One or more "HH:MM-HH:MM" windows for the day, replacing start_hour/end_hour.
+    vol.Optional("windows"): _WINDOWS,
     vol.Optional("platform", default="Windows"): _platform("Windows", "Xbox"),
 })
 
@@ -304,6 +309,38 @@ def _bonus_until(data: dict) -> datetime:
     return until
 
 
+def _screentime_interval_args(data: dict) -> tuple:
+    """Turn set_screentime_intervals service data into coordinator arguments."""
+    platform = data.get("platform", "Windows")
+    single_keys = ("start_hour", "start_minute", "end_hour", "end_minute")
+    if "windows" in data:
+        if any(key in data for key in single_keys):
+            raise ServiceValidationError(
+                "Pass either start_hour and end_hour, or windows, not both."
+            )
+        try:
+            parsed = parse_windows(data["windows"])
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        first_start, first_end = parsed[0]
+        return (
+            data["account_id"], data["day_of_week"],
+            first_start // 60, first_start % 60,
+            first_end // 60, first_end % 60,
+            platform, parsed,
+        )
+    if "start_hour" not in data or "end_hour" not in data:
+        raise ServiceValidationError(
+            "Pass both start_hour and end_hour, or pass windows."
+        )
+    return (
+        data["account_id"], data["day_of_week"],
+        data["start_hour"], data.get("start_minute", 0),
+        data["end_hour"], data.get("end_minute", 0),
+        platform,
+    )
+
+
 def _register_services(hass: HomeAssistant) -> None:
     """Register integration services.
 
@@ -342,13 +379,7 @@ def _register_services(hass: HomeAssistant) -> None:
              d.get("platform", "Windows"),
          )),
         (SERVICE_SET_SCREENTIME_INTERVALS, SERVICE_SET_SCREENTIME_INTERVALS_SCHEMA,
-         "async_set_screentime_intervals",
-         lambda d: (
-             d["account_id"], d["day_of_week"],
-             d["start_hour"], d.get("start_minute", 0),
-             d["end_hour"], d.get("end_minute", 0),
-             d.get("platform", "Windows"),
-         )),
+         "async_set_screentime_intervals", _screentime_interval_args),
         (SERVICE_SET_APP_TIME_LIMIT, SERVICE_SET_APP_TIME_LIMIT_SCHEMA,
          "async_set_app_time_limit",
          lambda d: (

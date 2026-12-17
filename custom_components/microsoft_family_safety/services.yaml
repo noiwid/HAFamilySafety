@@ -275,7 +275,7 @@ set_screentime_limit:
 
 set_screentime_intervals:
   name: Set Screen Time Intervals
-  description: Set the allowed time window for screen time on a specific day, for Windows or for the Xbox (the Xbox allowed hours).
+  description: Set one or more allowed time windows for screen time on a specific day, for Windows or for the Xbox (the Xbox allowed hours).
   fields:
     account_id:
       name: Account ID
@@ -301,8 +301,8 @@ set_screentime_intervals:
           step: 1
     start_hour:
       name: Start Hour
-      description: Start of allowed window (0-23).
-      required: true
+      description: Start of a single allowed window (0-23). Required unless "windows" is given; do not combine with "windows".
+      required: false
       selector:
         number:
           min: 0
@@ -310,8 +310,8 @@ set_screentime_intervals:
           step: 1
     start_minute:
       name: Start Minute
-      description: Start minute (0 or 30).
-      default: 0
+      description: Start minute (0 or 30, default 0). Do not combine with "windows".
+      required: false
       selector:
         number:
           min: 0
@@ -319,8 +319,8 @@ set_screentime_intervals:
           step: 30
     end_hour:
       name: End Hour
-      description: End of allowed window (0-24, 24 = midnight).
-      required: true
+      description: End of a single allowed window (0-24, 24 = midnight). Required unless "windows" is given; do not combine with "windows".
+      required: false
       selector:
         number:
           min: 0
@@ -328,13 +328,24 @@ set_screentime_intervals:
           step: 1
     end_minute:
       name: End Minute
-      description: End minute (0 or 30).
-      default: 0
+      description: End minute (0 or 30, default 0). Do not combine with "windows".
+      required: false
       selector:
         number:
           min: 0
           max: 30
           step: 30
+    windows:
+      name: Windows
+      description: >-
+        All allowed windows of the day in order, "HH:MM-HH:MM" each on the hour
+        or half hour (24:00 = midnight), for example ["00:00-02:00",
+        "09:00-23:00"]. Replaces start_hour/end_hour for split schedules or
+        overnight spans. Windows must not overlap or touch.
+      required: false
+      selector:
+        text:
+          multiple: true
     platform:
       name: Platform
       description: "Windows (default) or Xbox. Xbox sets the allowed hours the console enforces, through the Xbox Family Settings service, and keeps the day's limit: Xbox must be among the monitored platforms with the Xbox Family Settings sign-in linked."

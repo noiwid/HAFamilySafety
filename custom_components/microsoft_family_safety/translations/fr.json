@@ -288,7 +288,7 @@
     },
     "set_screentime_intervals": {
       "name": "Définir les plages de temps d'écran",
-      "description": "Définit la plage horaire autorisée pour le temps d'écran un jour donné, pour Windows ou pour la Xbox (les heures autorisées sur Xbox).",
+      "description": "Définit une ou plusieurs plages horaires autorisées pour le temps d'écran un jour donné, pour Windows ou pour la Xbox (les heures autorisées sur Xbox).",
       "fields": {
         "account_id": {
           "name": "ID du compte",
@@ -304,19 +304,23 @@
         },
         "start_hour": {
           "name": "Heure de début",
-          "description": "Début de la plage autorisée (0-23)."
+          "description": "Début d'une plage autorisée unique (0-23). Incompatible avec « windows »."
         },
         "start_minute": {
           "name": "Minute de début",
-          "description": "Minute de début (0 ou 30)."
+          "description": "Minute de début (0 ou 30, 0 par défaut). Incompatible avec « windows »."
         },
         "end_hour": {
           "name": "Heure de fin",
-          "description": "Fin de la plage autorisée (0-24, 24 = minuit)."
+          "description": "Fin d'une plage autorisée unique (0-24, 24 = minuit). Incompatible avec « windows »."
         },
         "end_minute": {
           "name": "Minute de fin",
-          "description": "Minute de fin (0 ou 30)."
+          "description": "Minute de fin (0 ou 30, 0 par défaut). Incompatible avec « windows »."
+        },
+        "windows": {
+          "name": "Plages",
+          "description": "Toutes les plages autorisées du jour dans l'ordre, au format « HH:MM-HH:MM » à l'heure ou à la demi-heure (24:00 = minuit), par ex. [\"00:00-02:00\", \"09:00-23:00\"]. Remplace start_hour/end_hour."
         },
         "platform": {
           "name": "Plateforme",

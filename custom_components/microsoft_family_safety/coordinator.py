@@ -60,6 +60,7 @@ from .screen_time import (
     override as make_override,
     parse_utc,
     platform_allowance,
+    validate_window_ranges,
     xbox_policy_override,
 )
 from .xbox_family_api import (
@@ -123,13 +124,18 @@ def _describe_error(err: Exception | None) -> str:
     return str(err)
 
 
-def _range_to_slots(start_hour: int, start_minute: int, end_hour: int, end_minute: int) -> list[bool]:
+def _ranges_to_slots(ranges: list[tuple[int, int]]) -> list[bool]:
     intervals = [False] * 48
-    start_slot = (start_hour * 60 + start_minute) // 30
-    end_slot = -(-(end_hour * 60 + end_minute) // 30)  # ceiling division
-    for i in range(start_slot, min(end_slot, 48)):
-        intervals[i] = True
+    for start_total, end_total in ranges:
+        start_slot = start_total // 30
+        end_slot = -(-end_total // 30)  # ceiling division
+        for i in range(start_slot, min(end_slot, 48)):
+            intervals[i] = True
     return intervals
+
+
+def _range_to_slots(start_hour: int, start_minute: int, end_hour: int, end_minute: int) -> list[bool]:
+    return _ranges_to_slots([(start_hour * 60 + start_minute, end_hour * 60 + end_minute)])
 
 
 #: Restore point key: which operation holds it ("lock" or "limits_off").
@@ -1485,21 +1491,31 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         end_hour: int,
         end_minute: int,
         platform: str = "Windows",
+        windows: list[tuple[int, int]] | None = None,
     ) -> None:
         if platform == "Xbox":
             await self.async_set_xbox_allowed_hours(
-                child_id, day_of_week, start_hour, start_minute, end_hour, end_minute
+                child_id,
+                day_of_week,
+                start_hour,
+                start_minute,
+                end_hour,
+                end_minute,
+                windows=windows,
             )
             return
         if platform != "Windows":
             raise ValueError("platform must be Windows or Xbox")
         if not 0 <= day_of_week <= 6:
             raise ValueError("day_of_week must be between 0 and 6")
-        start_total = start_hour * 60 + start_minute
-        end_total = end_hour * 60 + end_minute
-        if not 0 <= start_total < end_total <= 1440:
-            raise ValueError("screen-time interval end must be later than start")
-        slots = _range_to_slots(start_hour, start_minute, end_hour, end_minute)
+        if windows is not None:
+            slots = _ranges_to_slots(validate_window_ranges(windows))
+        else:
+            start_total = start_hour * 60 + start_minute
+            end_total = end_hour * 60 + end_minute
+            if not 0 <= start_total < end_total <= 1440:
+                raise ValueError("screen-time interval end must be later than start")
+            slots = _range_to_slots(start_hour, start_minute, end_hour, end_minute)
         async with self._account_lock(child_id):
             await self._set_screentime_intervals(child_id, day_of_week, slots)
             await self._update_saved_day(child_id, day_of_week, slots=slots)
@@ -1564,7 +1580,7 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if slots is not None:
             day["timeline"] = list(slots)
             day["allowedIntervals"] = list(slots)
-            day.pop("allottedIntervals", None)
+            day["allottedIntervals"] = FamilySafetyWebAPI._slots_to_intervals(slots)
         self.async_update_listeners()
 
     async def async_set_app_time_limit(
@@ -2091,6 +2107,8 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         start_minute: int,
         end_hour: int,
         end_minute: int,
+        *,
+        windows: list[tuple[int, int]] | None = None,
     ) -> None:
         """Set one day's Xbox allowed hours, keeping the day's allowance.
 
@@ -2099,19 +2117,23 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         if not 0 <= day_of_week <= 6:
             raise ValueError("day_of_week must be between 0 and 6")
-        if start_minute not in (0, 30) or end_minute not in (0, 30):
-            raise ValueError("Xbox allowed hours start and end on the hour or half hour")
-        start_total = start_hour * 60 + start_minute
-        end_total = end_hour * 60 + end_minute
-        if not 0 <= start_total < end_total <= 1440:
-            raise ValueError(
-                "Xbox allowed hours must end later the same day than they start "
-                "(24:00 at the latest)"
-            )
+        if windows is not None:
+            ranges = validate_window_ranges(windows)
+        else:
+            if start_minute not in (0, 30) or end_minute not in (0, 30):
+                raise ValueError("Xbox allowed hours start and end on the hour or half hour")
+            start_total = start_hour * 60 + start_minute
+            end_total = end_hour * 60 + end_minute
+            if not 0 <= start_total < end_total <= 1440:
+                raise ValueError(
+                    "Xbox allowed hours must end later the same day than they start "
+                    "(24:00 at the latest)"
+                )
+            ranges = [(start_total, end_total)]
         xuid = await self._xapprove_xuid_required(child_id)
         try:
             await self.xbox_family.async_set_day(
-                xuid, day_of_week, intervals=[(start_total, end_total)]
+                xuid, day_of_week, intervals=ranges
             )
         except XboxFamilyError as err:
             raise HomeAssistantError(f"Could not set the Xbox allowed hours: {err}") from err
@@ -2122,9 +2144,10 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if isinstance(entry, dict):
                 entry["allowedIntervals"] = [
                     {
-                        "begin": f"{start_total // 60:02d}:{start_total % 60:02d}",
-                        "end": f"{end_total // 60:02d}:{end_total % 60:02d}",
+                        "begin": f"{begin // 60:02d}:{begin % 60:02d}",
+                        "end": f"{end // 60:02d}:{end % 60:02d}",
                     }
+                    for begin, end in ranges
                 ]
 
         self._set_xbox_policy_field(child_id, _update)
