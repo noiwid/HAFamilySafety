@@ -744,6 +744,23 @@ async def test_an_app_the_report_does_not_list_is_still_blocked(
     assert caplog.text.count("is not in Microsoft's app activity report") == 2
 
 
+async def test_an_app_not_listed_since_a_restart_is_blocked_by_its_id(hass, rig):
+    """#110: after a restart no Application object exists for it either."""
+    coord, apps, api, _ = rig
+    del apps["appx:paint"]
+    api.unlisted = {"appx:paint"}
+    await coord.async_block_app(CHILD, "appx:paint")
+    await coord.async_unblock_app(CHILD, "appx:paint")
+    assert [(a, p, b["blockState"]) for a, p, b in api.writes] == [
+        ("appx:paint", "windows", "BlockedAlways"), ("appx:paint", "windows", "NotBlocked"),
+    ]
+    api.write_error = _error(404)
+    with pytest.raises(HomeAssistantError, match="Microsoft rejected blocking"):
+        await coord.async_block_app(CHILD, "appx:paint")
+    with pytest.raises(HomeAssistantError, match="not found"):
+        await coord.async_block_app(CHILD, "paint")
+
+
 async def test_an_app_listed_only_by_the_older_report_keeps_its_limit(hass, rig):
     coord, apps, api, _ = rig
     plain = _plain_calls(apps)

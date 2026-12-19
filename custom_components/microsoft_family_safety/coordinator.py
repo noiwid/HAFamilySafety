@@ -40,7 +40,14 @@ from ._pyfamilysafety_compat import (
     set_locks_read,
 )
 from .api_client import FamilySafetyWebAPI, FamilySafetyWebAPIError
-from .app_pause import AppPauser, app_limit_today
+from .app_pause import (
+    AppPauser,
+    BLOCKED,
+    NOT_BLOCKED,
+    app_limit_today,
+    app_platform,
+    write_body,
+)
 from .mobile_overrides import (
     MOBILE_OVERRIDE_ALLOW,
     MOBILE_OVERRIDE_BLOCK,
@@ -789,13 +796,23 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         rejected app (#54).
         """
         app = self.get_application(account_id, app_id)
-        if app is None:
+        platform = app_platform(app_id)
+        if app is None and platform is None:
             raise HomeAssistantError(
                 f"Application {app_id} not found for account {account_id}"
             )
         try:
+            if app is None:
+                # Not listed by Microsoft since the start (#110): same write,
+                # by id, and Microsoft decides whether the id is valid.
+                await self.async_write_app_policy(
+                    account_id, app_id, platform,
+                    write_body(app_id, None, None, BLOCKED if blocked else NOT_BLOCKED),
+                    blocked=blocked,
+                )
+                return
             await (app.block_app() if blocked else app.unblock_app())
-        except HttpException as err:
+        except (HttpException, FamilySafetyWebAPIError) as err:
             raise HomeAssistantError(
                 f"Microsoft rejected {'blocking' if blocked else 'unblocking'} "
                 f"{app_id}: {err}"
