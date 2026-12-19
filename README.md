@@ -571,6 +571,21 @@ data:
   end_minute: 30
 ```
 
+```yaml
+# Set multiple allowed windows on the same day (e.g. a split or overnight schedule)
+# Windows must be in order, non-overlapping, and on the hour or half hour (24:00 = midnight).
+# Replaces start_hour/end_hour; works for both Windows and Xbox.
+action: microsoft_family_safety.set_screentime_intervals
+data:
+  account_id: "1234567890123456"
+  day_of_week: 6
+  windows:
+    - "00:00-02:00"
+    - "09:00-24:00"
+```
+
+The per-day `time` entities expose every window in their `windows` attribute; when a day has multiple windows, changing `Start` adjusts only the first window and changing `End` adjusts only the last so the gap between them is kept.
+
 #### Xbox daily limit and allowed hours
 
 Both services take an optional `platform`: `Windows` (the default, unchanged behaviour) or `Xbox`. With `Xbox` they write the child's Xbox schedule through the Xbox Family Settings service, the one the console enforces:

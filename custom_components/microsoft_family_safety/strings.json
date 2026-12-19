@@ -288,7 +288,7 @@
     },
     "set_screentime_intervals": {
       "name": "Set Screen Time Intervals",
-      "description": "Set the allowed time window for screen time on a specific day, for Windows or for the Xbox (the Xbox allowed hours).",
+      "description": "Set one or more allowed time windows for screen time on a specific day, for Windows or for the Xbox (the Xbox allowed hours).",
       "fields": {
         "account_id": {
           "name": "Account ID",
@@ -304,19 +304,23 @@
         },
         "start_hour": {
           "name": "Start Hour",
-          "description": "Start of allowed window (0-23)."
+          "description": "Start of a single allowed window (0-23). Not with \"windows\"."
         },
         "start_minute": {
           "name": "Start Minute",
-          "description": "Start minute (0 or 30)."
+          "description": "Start minute (0 or 30, default 0). Not with \"windows\"."
         },
         "end_hour": {
           "name": "End Hour",
-          "description": "End of allowed window (0-24, 24 = midnight)."
+          "description": "End of a single allowed window (0-24, 24 = midnight). Not with \"windows\"."
         },
         "end_minute": {
           "name": "End Minute",
-          "description": "End minute (0 or 30)."
+          "description": "End minute (0 or 30, default 0). Not with \"windows\"."
+        },
+        "windows": {
+          "name": "Windows",
+          "description": "All allowed windows of the day in order, \"HH:MM-HH:MM\" each on the hour or half hour (24:00 = midnight), e.g. [\"00:00-02:00\", \"09:00-23:00\"]. Replaces start_hour/end_hour."
         },
         "platform": {
           "name": "Platform",
