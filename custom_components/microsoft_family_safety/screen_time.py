@@ -203,11 +203,9 @@ def validate_window_ranges(
         raise ValueError("At least one time window is required")
     validated: list[tuple[int, int]] = []
     for start_total, end_total in ranges:
-        if isinstance(start_total, bool) or isinstance(end_total, bool):
-            raise ValueError("Window bounds must be integer minutes")
         if not 0 <= start_total < end_total <= 1440:
             raise ValueError(
-                f"Window ({start_total}, {end_total}) must end later the "
+                f"Window {format_window(start_total, end_total)} must end later the "
                 "same day than it starts (24:00 at the latest)"
             )
         if start_total % 30 != 0 or end_total % 30 != 0:
@@ -221,14 +219,12 @@ def validate_window_ranges(
                 f"{format_window(*validated[-1])} ends (windows go in order and must "
                 "not overlap or touch)"
             )
-        validated.append((int(start_total), int(end_total)))
+        validated.append((start_total, end_total))
     return validated
 
 
 def parse_windows(windows: Sequence[str]) -> list[tuple[int, int]]:
     """Parse 'HH:MM-HH:MM' windows (optional ':00' seconds) into minute pairs."""
-    if not windows:
-        raise ValueError("At least one time window is required")
     ranges: list[tuple[int, int]] = []
     for raw in windows:
         match = _WINDOW_RE.fullmatch(str(raw))
@@ -243,10 +239,6 @@ def parse_windows(windows: Sequence[str]) -> list[tuple[int, int]]:
         if ss != 0 or es != 0 or sm not in (0, 30) or em not in (0, 30):
             raise ValueError(
                 f"Invalid window {raw!r}: start and end must be on the hour or half hour"
-            )
-        if sh > 23 or eh > 24:
-            raise ValueError(
-                f"Invalid window {raw!r}: hours must be 00-23 for start and 00-24 for end"
             )
         ranges.append((sh * 60 + sm, eh * 60 + em))
     return validate_window_ranges(ranges)
