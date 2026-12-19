@@ -16,6 +16,10 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
+from custom_components.microsoft_family_safety._pyfamilysafety_compat import (
+    TokenRefreshUnavailable,
+)
+from custom_components.microsoft_family_safety.api_client import FamilySafetyWebAPIError
 from custom_components.microsoft_family_safety.const import DAY_KEYS, DOMAIN
 from custom_components.microsoft_family_safety.coordinator import (
     FamilySafetyDataUpdateCoordinator,
@@ -212,9 +216,22 @@ async def test_lock_and_unlock_do_not_interleave(coordinator):
 
 
 
+def _refresh_timeout() -> Exception:
+    """A token refresh that timed out, wrapped as the mobile client raises it."""
+    unavailable = TokenRefreshUnavailable("unreachable")
+    unavailable.__cause__ = asyncio.TimeoutError()
+    error = FamilySafetyWebAPIError("Mobile token refresh failed")
+    error.__cause__ = unavailable
+    return error
+
+
 @pytest.mark.parametrize(
     ("mobile_error", "expected_calls"),
-    [(asyncio.TimeoutError(), 1), (RuntimeError("status 400"), 7)],
+    [
+        (asyncio.TimeoutError(), 1),
+        (_refresh_timeout(), 1),
+        (RuntimeError("status 400"), 7),
+    ],
 )
 async def test_write_week_stops_when_mobile_is_unreachable(
     coordinator, mobile_error, expected_calls

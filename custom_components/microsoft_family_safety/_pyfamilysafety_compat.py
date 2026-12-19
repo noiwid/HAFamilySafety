@@ -112,22 +112,27 @@ class TokenRefreshUnavailable(HttpException):
     A 5xx, a throttle, a timeout, a dropped connection or a garbled answer:
     the sign-in is not known to be bad, so this is no reason to
     reauthenticate (which stops polling until a parent signs in again). The
-    poll fails and is tried again. Only a 400/401 ``invalid_grant`` means the
-    sign-in is gone.
+    poll fails and is tried again. Only a 400/401 carrying an OAuth error
+    that is not temporary means the sign-in is gone.
 
     The message names neither the endpoint nor "auth"/"token": the callers
     tell errors apart by their text.
     """
 
 
-#: Token endpoint answers that mean the refresh grant itself is dead.
+#: Token endpoint answers that mean the refresh grant itself is dead, unless
+#: the OAuth error says the trouble is temporary.
 _REAUTH_STATUSES = frozenset({400, 401})
-_REAUTH_OAUTH_ERRORS = frozenset({"invalid_grant"})
+_TEMPORARY_OAUTH_ERRORS = frozenset({"temporarily_unavailable", "server_error"})
 
 
 def grant_refused(status: object, error: str | None) -> bool:
     """Whether a token endpoint answer means the sign-in must be done again."""
-    return status in _REAUTH_STATUSES and error in _REAUTH_OAUTH_ERRORS
+    return (
+        status in _REAUTH_STATUSES
+        and error is not None
+        and error not in _TEMPORARY_OAUTH_ERRORS
+    )
 
 
 # Markers so we never double-patch.
