@@ -764,7 +764,12 @@ function daySheet(card, day, xbox) {
 		buttons: [{ label: t('save'), icon: 'mdi:content-save-outline', run: async (d) => {
 			const platform = xbox ? 'Xbox' : 'Windows', day_of_week = DOW[day];
 			if (d.limit !== limit) await card._call('set_screentime_limit', { platform, day_of_week, hours: Math.floor(Math.min(d.limit, 1440) / 60), minutes: d.limit % 60 });
-			if (d.from !== r30(from) || d.until !== r30(until)) {
+			if (card._attr(e, 'windows', []).length > 1) {
+				// several windows in the day: the time entities move the outer bounds and keep the gaps
+				const set = (entity_id, m) => card._hass.callService('time', 'set_value', { entity_id, time: m >= 1440 ? '23:59:00' : hhmm(m).replace('h', ':') + ':00' });
+				if (d.from !== r30(from)) await set(s, d.from);
+				if (d.until !== r30(until)) await set(e, d.until);
+			} else if (d.from !== r30(from) || d.until !== r30(until)) {
 				await card._call('set_screentime_intervals', { platform, day_of_week,
 					start_hour: Math.floor(d.from / 60), start_minute: d.from % 60, end_hour: Math.floor(d.until / 60), end_minute: d.until % 60 });
 			}
