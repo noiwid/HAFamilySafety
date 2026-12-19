@@ -774,12 +774,13 @@ def _patch_connection_state_diagnostics() -> bool:
 
 
 def _patch_app_platform() -> bool:
-    """Send a Plat-Info header for classic desktop apps (``win32:`` ids).
+    """Send the right Plat-Info header for every Windows app.
 
     pyfamilysafety 1.1.2's ``application.get_platform`` only knows the ``x:``,
     ``appx:`` and ``a:`` prefixes, so blocking or unblocking a ``win32:`` app
     (Steam, CurseForge, javaw...) sent no Plat-Info and Microsoft answered
-    400 "The platform field is required" (#54). ``Application.block_app`` and
+    400 "The platform field is required" (#54). It also took the PC apps whose
+    id is ``x:windowsplt:...`` for Xbox ones. ``Application.block_app`` and
     ``unblock_app`` look the helper up as a module global at call time, so
     replacing it there is enough.
     """
@@ -789,7 +790,7 @@ def _patch_app_platform() -> bool:
     original = current
 
     def _patched_get_platform(app_id: str):
-        if isinstance(app_id, str) and app_id.lower().startswith("win32:"):
+        if isinstance(app_id, str) and app_id.lower().startswith(("win32:", "x:windowsplt")):
             return "WINDOWS"
         return original(app_id)
 
