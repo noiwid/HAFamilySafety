@@ -812,10 +812,10 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 return
             await (app.block_app() if blocked else app.unblock_app())
-        except (HttpException, FamilySafetyWebAPIError) as err:
+        except self._MOBILE_REQUEST_ERRORS as err:
             raise HomeAssistantError(
                 f"Microsoft rejected {'blocking' if blocked else 'unblocking'} "
-                f"{app_id}: {err}"
+                f"{app_id}: {_describe_error(err)}"
             ) from err
         await self.async_request_refresh()
 

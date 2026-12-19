@@ -761,6 +761,20 @@ async def test_an_app_not_listed_since_a_restart_is_blocked_by_its_id(hass, rig)
         await coord.async_block_app(CHILD, "paint")
 
 
+@pytest.mark.parametrize("known", [True, False])
+async def test_a_block_without_an_answer_is_an_error_home_assistant_handles(rig, known):
+    """A raw TimeoutError would stop an automation despite continue_on_error."""
+    coord, apps, api, _ = rig
+    api.unlisted = {"appx:paint"}
+    api.write_error = TimeoutError()
+    if known:
+        apps["appx:paint"].block_app = AsyncMock(side_effect=TimeoutError())
+    else:
+        del apps["appx:paint"]
+    with pytest.raises(HomeAssistantError, match="no answer in time"):
+        await coord.async_block_app(CHILD, "appx:paint")
+
+
 async def test_an_app_listed_only_by_the_older_report_keeps_its_limit(hass, rig):
     coord, apps, api, _ = rig
     plain = _plain_calls(apps)
