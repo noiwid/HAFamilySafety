@@ -237,6 +237,9 @@ class FamilySafetyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         #: instead of aborting the flow. See async_step_finish_proxy.
         self._finish_task: Any | None = None
         self._finish_result: FlowResult | None = None
+        #: The entry signed in again has a usable Xbox Family Settings link,
+        #: so nothing of it needs the Family web session (see _mobile_only).
+        self._xbox_linked = False
 
     def _is_existing_entry_auth_flow(self) -> bool:
         """Return whether this flow updates an existing config entry."""
@@ -455,13 +458,39 @@ class FamilySafetyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         True when "Xbox features" is off: everything except the Xbox usage
         report and the Xbox lock runs on the mobile refresh token, so the
         account.microsoft.com web sign-in, its Family bootstrap and its
-        cookies are skipped entirely.
+        cookies are skipped entirely. Also true when an existing entry is
+        signed in again and its Xbox Family Settings link is usable: Xbox
+        then runs on that link (#69), so the web session is not needed
+        either, and its stored cookies are dropped.
         """
         if self._is_existing_entry_auth_flow():
             options = self._get_existing_entry().options
+            if self._xbox_linked:
+                return True
         else:
             options = self._pending_options or {}
         return not options.get(CONF_XBOX_FEATURES, DEFAULT_XBOX_FEATURES)
+
+    async def _async_check_xbox_link(self, entry: config_entries.ConfigEntry) -> None:
+        """Note whether ``entry`` has a usable Xbox Family Settings link.
+
+        A loaded entry knows whether Microsoft refused its token. An entry
+        that is not loaded (its mobile token was refused at startup) has no
+        coordinator, so its stored link is read: a stored token counts as
+        usable until it has been tried. A refused link keeps the web sign-in,
+        which can link Xbox again silently.
+        """
+        from .xbox_family_api import XboxFamilyAPI
+
+        coordinator = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
+        xbox_family = getattr(coordinator, "xbox_family", None)
+        if xbox_family is None:
+            xbox_family = XboxFamilyAPI(self.hass, entry.entry_id)
+            await xbox_family.async_load()
+        self._xbox_linked = bool(
+            entry.options.get(CONF_XBOX_FEATURES, DEFAULT_XBOX_FEATURES)
+            and xbox_family.usable
+        )
 
     def _uses_legacy_addon(self) -> bool:
         """Return whether this flow serves a Playwright add-on entry.
@@ -1410,6 +1439,7 @@ class FamilySafetyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             entry.options.get(CONF_ALLOW_INSECURE_HTTP_AUTH, False)
         )
         self._pending_title = entry.title
+        await self._async_check_xbox_link(entry)
         return await self.async_step_reauth_full_confirm(user_input)
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> FlowResult:
@@ -1420,6 +1450,7 @@ class FamilySafetyConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             entry.options.get(CONF_ALLOW_INSECURE_HTTP_AUTH, False)
         )
         self._pending_title = entry.title
+        await self._async_check_xbox_link(entry)
         # Use a new step id so stale frontend translations from the prototype
         # cannot inject the old manual-{auth_url} text into reauth.
         return await self.async_step_reauth_full_confirm()
