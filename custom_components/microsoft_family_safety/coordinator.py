@@ -616,9 +616,14 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             and self.xbox_family.usable
         )
 
+    @property
+    def _no_web_session(self) -> bool:
+        """Neither a web session nor an add-on: schedules go through web_api only."""
+        return self._mobile_only or self._web_session_retired
+
     async def _async_load_web_cookies(self) -> None:
         """Prefer cookies captured natively; retain the Playwright add-on fallback."""
-        if self._mobile_only or self._web_session_retired:
+        if self._no_web_session:
             return
         try:
             cookies: list[dict[str, Any]] | None = None
@@ -1425,7 +1430,7 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         policy belonging to a different child, and silently accepting it would
         save the wrong schedule (issue #23).
         """
-        if self._native_web_auth or self._mobile_only:
+        if self._native_web_auth or self._no_web_session:
             if self.web_api is None:
                 return None
             return await self.web_api.get_screentime_policy(
@@ -1450,7 +1455,7 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except Exception as err:  # noqa: BLE001 - fall back to the web path
                 self._mobile_write_unreachable = _is_network_error(err)
                 _LOGGER.warning("Mobile screen-time allowance update failed, trying web: %r", err)
-        if self._native_web_auth or self._mobile_only:
+        if self._native_web_auth or self._no_web_session:
             if self.web_api is None:
                 raise RuntimeError("Web API not initialized")
             return await self.web_api.set_screentime_allowance(
@@ -1472,7 +1477,7 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except Exception as err:  # noqa: BLE001 - fall back to the web path
                 self._mobile_write_unreachable = _is_network_error(err)
                 _LOGGER.warning("Mobile screen-time interval update failed, trying web: %r", err)
-        if self._native_web_auth or self._mobile_only:
+        if self._native_web_auth or self._no_web_session:
             if self.web_api is None:
                 raise RuntimeError("Web API not initialized")
             return await self.web_api.set_screentime_intervals(
@@ -2853,7 +2858,7 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Judged only after a schedule read that did not raise, as before.
             result["web_session_expired"] = (
                 False
-                if self._mobile_only
+                if self._no_web_session
                 else self.web_api.web_session_state == "expired"
                 if self._native_web_auth
                 else self._addon_client.last_error_code == "LOGIN_REDIRECT"

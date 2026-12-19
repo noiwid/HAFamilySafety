@@ -153,3 +153,41 @@ async def test_stored_cookies_are_still_used(hass):
     """An entry that still has its web session keeps it until a reauth."""
     coord = _coordinator(hass, cookies=True, usable=True)
     assert coord._web_session_retired is False
+
+
+async def test_schedules_never_go_through_the_add_on_once_retired(hass):
+    """Reads and the write fallback stay on the integration's own client."""
+    coord = _coordinator(hass, cookies=False, usable=True)
+    addon = coord._addon_client = MagicMock(
+        fetch_screentime=AsyncMock(),
+        set_screentime_allowance=AsyncMock(),
+        set_screentime_intervals=AsyncMock(),
+    )
+    coord.web_api = SimpleNamespace(
+        get_screentime_policy=AsyncMock(return_value={"dailyRestrictions": {}}),
+        set_mobile_screentime_allowance=AsyncMock(side_effect=RuntimeError("refused")),
+        set_mobile_screentime_intervals=AsyncMock(side_effect=RuntimeError("refused")),
+        set_screentime_allowance=AsyncMock(return_value=True),
+        set_screentime_intervals=AsyncMock(return_value=True),
+    )
+    assert await coord._fetch_screentime_policy("1") == {"dailyRestrictions": {}}
+    assert await coord._set_screentime_allowance("1", 0, 2, 0) is True
+    assert await coord._set_screentime_intervals("1", 0, [True] * 48) is True
+    addon.fetch_screentime.assert_not_awaited()
+    addon.set_screentime_allowance.assert_not_awaited()
+    addon.set_screentime_intervals.assert_not_awaited()
+
+
+async def test_a_left_over_add_on_does_not_report_an_expired_session(hass):
+    coord = _coordinator(hass, cookies=False, usable=True)
+    coord._addon_client = SimpleNamespace(last_error_code="LOGIN_REDIRECT")
+    coord._fetch_screentime_policy = AsyncMock(return_value=None)
+    coord.web_api = SimpleNamespace(
+        get_web_browsing_settings=AsyncMock(return_value=None),
+        get_content_settings=AsyncMock(return_value=None),
+        get_app_limits_enabled=AsyncMock(return_value=None),
+        get_web_activity=AsyncMock(return_value=None),
+        web_session_state="missing",
+    )
+    result = await coord._async_fetch_web_reads("1")
+    assert result["web_session_expired"] is False
