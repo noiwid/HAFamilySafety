@@ -88,15 +88,22 @@ class FakeWebAPI:
         self.reads: list[str] = []
         self.writes: list[tuple[str, str, dict]] = []
         self.read_error: Exception | None = None
+        #: Apps listed only by a report of several days, or by none.
+        self.older: set[str] = set()
+        self.unlisted: set[str] = set()
+        self.lookback_error: Exception | None = None
         self.write_error: Exception | None = None
 
-    async def get_app_activity(self, child_id, platform):
+    async def get_app_activity(self, child_id, platform, days=1):
         self.reads.append(platform)
         if self.read_error:
             raise self.read_error
+        if days > 1 and self.lookback_error:
+            raise self.lookback_error
+        hidden = self.unlisted | (self.older if days == 1 else set())
         return [
             copy.deepcopy(entry) for app_id, entry in self.entries.items()
-            if app_platform(app_id) == platform
+            if app_platform(app_id) == platform and app_id not in hidden
         ]
 
     async def write_app_policy(self, child_id, app_id, platform, body):
@@ -531,9 +538,9 @@ def _slow_reads(api):
     """Let other calls run while a read is in flight, as a real request does."""
     read = api.get_app_activity
 
-    async def slow(child_id, platform):
+    async def slow(child_id, platform, **kwargs):
         await asyncio.sleep(0)
-        return await read(child_id, platform)
+        return await read(child_id, platform, **kwargs)
 
     api.get_app_activity = slow
 
@@ -719,6 +726,45 @@ async def test_blocking_an_app_that_cannot_be_read_fails_and_writes_nothing(hass
     with pytest.raises(HomeAssistantError, match="policy_unreadable"):
         await coord.async_block_app(CHILD, "x:racing")
     assert plain() == [] and api.writes == []
+
+
+@pytest.mark.parametrize("lookback_error", [None, _error(400)])
+async def test_an_app_the_report_does_not_list_is_still_blocked(
+    hass, rig, caplog, lookback_error
+):
+    """#110: the app stayed open, each block refused as policy_unreadable."""
+    coord, apps, api, _ = rig
+    plain = _plain_calls(apps)
+    api.unlisted = {"appx:paint", "win32:chat"}
+    api.lookback_error = lookback_error
+    await coord.async_block_app(CHILD, "appx:paint")
+    await coord.async_unblock_app(CHILD, "win32:chat")
+    assert plain() == [("appx:paint", "block_app"), ("win32:chat", "unblock_app")]
+    assert api.writes == []
+    assert caplog.text.count("is not in Microsoft's app activity report") == 2
+
+
+async def test_an_app_listed_only_by_the_older_report_keeps_its_limit(hass, rig):
+    coord, apps, api, _ = rig
+    plain = _plain_calls(apps)
+    api.older = {"x:racing"}
+    await coord.async_block_app(CHILD, "x:racing")
+    assert api.entries["x:racing"]["policy"] == _limit_policy("x:racing", "Racing", "BlockedAlways")
+    await coord.async_unblock_app(CHILD, "x:racing")
+    assert api.entries["x:racing"]["policy"] == _limit_policy("x:racing", "Racing")
+    assert plain() == []
+
+
+async def test_a_paused_app_the_report_does_not_list_keeps_its_record(hass, rig):
+    coord, apps, api, _ = rig
+    plain = _plain_calls(apps)
+    await coord.async_pause_app(CHILD, ["x:racing"])
+    api.unlisted = {"x:racing"}
+    for call in (coord.async_block_app, coord.async_unblock_app):
+        with pytest.raises(HomeAssistantError, match="policy_unreadable"):
+            await call(CHILD, "x:racing")
+    assert "x:racing" in coord.app_pauser.saved(CHILD)
+    assert plain() == []
 
 
 async def test_a_child_missing_from_a_roster_keeps_its_pauses(hass, rig):

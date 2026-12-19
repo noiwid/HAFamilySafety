@@ -38,13 +38,14 @@ limit. So:
 * A block never wipes a limit either (``async_block_live``): an app that is
   not paused is read live; already blocked, nothing is written; with a
   limit, its policy is written back with ``BlockedAlways`` and the same day
-  keys. Only an app without a limit gets the plain block_app write.
+  keys. Only an app without a limit, or one the report does not list (#110),
+  gets the plain block_app write.
 * An unblock never wipes a limit either. An app that is not paused (any
   more) is read live: already unblocked, nothing is written; blocked with a
   limit, its policy is written back with ``NotBlocked`` and the same day
   keys. Only an app without a limit (or with one that cannot be written
-  back) gets the plain unblock_app write. An app that cannot be read is not
-  unblocked.
+  back), or one the report does not list, gets the plain unblock_app write.
+  When the report itself cannot be read, the app is not unblocked.
 * Saved states are kept until resumed or until the config entry is removed,
   not pruned when a child is missing from one roster read.
 
@@ -80,6 +81,14 @@ BLOCKED = "BlockedAlways"
 
 UNREADABLE = "policy_unreadable"
 ALREADY_BLOCKED = "already blocked"
+UNLISTED = (
+    "%s is not in Microsoft's app activity report: %s it without reading its "
+    "time limit, which is lost if it has one"
+)
+
+#: Days read again for an app the last day's report does not list (the most
+#: the report accepts).
+LOOKBACK_DAYS = 6
 
 
 # Android/iOS apps: their limit is kept on a best-effort basis, any failure
@@ -333,9 +342,11 @@ class AppPauser:
         coordinator: FamilySafetyDataUpdateCoordinator, account_id: str,
         app_ids: list[str],
     ) -> dict[str, dict[str, Any] | None]:
-        """app id -> read_entry() of its activity report entry now, or None.
+        """app id -> read_entry() of its activity report entry now.
 
-        One report per platform for all the apps of the call.
+        None when the report or the entry cannot be read, {} when the report
+        was read and does not list the app (#110). One report per platform for
+        all the apps of the call, a longer one only for apps it does not list.
         """
         result: dict[str, dict[str, Any] | None] = {app_id: None for app_id in app_ids}
         if coordinator.web_api is None or not app_ids:
@@ -348,9 +359,17 @@ class AppPauser:
                 _LOGGER.debug("Reading the %s app activity failed: %s", platform, err)
                 continue
             by_id = {entry.get("appId"): entry for entry in entries}
-            for app_id in app_ids:
-                if app_platform(app_id) == platform:
-                    result[app_id] = read_entry(by_id.get(app_id))
+            wanted = [app_id for app_id in app_ids if app_platform(app_id) == platform]
+            if any(app_id not in by_id for app_id in wanted):
+                try:
+                    older = await coordinator.web_api.get_app_activity(
+                        account_id, platform, days=LOOKBACK_DAYS
+                    )
+                    by_id = {entry.get("appId"): entry for entry in older} | by_id
+                except Exception as err:  # noqa: BLE001 - the first report stands
+                    _LOGGER.debug("Reading the older %s app activity failed: %s", platform, err)
+            for app_id in wanted:
+                result[app_id] = read_entry(by_id[app_id]) if app_id in by_id else {}
         return result
 
     async def async_pause(
@@ -379,7 +398,7 @@ class AppPauser:
             live = await self._async_read(coordinator, account_id, todo)
             for app_id in todo:
                 now = live[app_id]
-                if now is None:
+                if not now:
                     failed[app_id] = UNREADABLE
                     continue
                 record = saved.get(app_id)
@@ -435,7 +454,7 @@ class AppPauser:
             # Note the days as Microsoft now reports them under our block,
             # so a later comparison is not fooled by its own formatting.
             for app_id, now in (await self._async_read(coordinator, account_id, written)).items():
-                if now is not None and now["block"] == BLOCKED and app_id in saved:
+                if now and now["block"] == BLOCKED and app_id in saved:
                     saved[app_id]["written_days"] = now["days"]
             await self._async_save()
         coordinator.async_update_listeners()
@@ -482,7 +501,7 @@ class AppPauser:
         live = await self._async_read(coordinator, account_id, todo)
         for app_id in todo:
             now = live[app_id]
-            if now is None:
+            if not now:
                 # Kept: a later resume_app can still put it back.
                 failed[app_id] = UNREADABLE
                 continue
@@ -537,7 +556,7 @@ class AppPauser:
             if record is None:
                 return False
             now = (await self._async_read(coordinator, account_id, [app_id]))[app_id]
-            if now is None:
+            if not now:
                 raise HomeAssistantError(f"block_app failed: {app_id}: {UNREADABLE}")
             if _parent_change(record, now) is None:
                 return True
@@ -601,7 +620,8 @@ class AppPauser:
         live: already blocked, nothing is written; with a limit, its policy is
         written back blocked with the same days. True when done. False when
         the app has no limit to keep (or one that cannot be written back, or
-        is not a Windows or Xbox app): the caller blocks it as usual. Raises
+        is not a Windows or Xbox app), or the report does not list it: a
+        refused block is worse than a lost limit. The caller blocks it as usual. Raises
         HomeAssistantError when it cannot be read or written back.
         """
         account_id = str(account_id)
@@ -615,6 +635,9 @@ class AppPauser:
                     if platform == MOBILE:
                         return False
                     raise HomeAssistantError(f"block_app failed: {app_id}: {UNREADABLE}")
+                if not now:
+                    _LOGGER.warning(UNLISTED, app_id, "blocking")
+                    return False
                 if now["block"] == BLOCKED:
                     return True
                 try:
@@ -654,6 +677,9 @@ class AppPauser:
             if platform == MOBILE:
                 return False
             raise HomeAssistantError(f"unblock_app failed: {app_id}: {UNREADABLE}")
+        if not now:
+            _LOGGER.warning(UNLISTED, app_id, "unblocking")
+            return False
         if now["block"] == NOT_BLOCKED:
             return True
         try:
