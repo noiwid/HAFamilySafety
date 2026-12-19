@@ -97,9 +97,15 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _is_network_error(err: BaseException) -> bool:
-    """True for a timeout or connection failure, also when wrapped by api_client."""
-    network = (asyncio.TimeoutError, aiohttp.ClientError)
-    return isinstance(err, network) or isinstance(err.__cause__, network)
+    """True for a timeout or connection failure, at any depth of wrapping."""
+    cause: BaseException | None = err
+    while cause is not None:
+        if isinstance(cause, (asyncio.TimeoutError, aiohttp.ClientError)):
+            return True
+        cause = cause.__cause__
+    return False
+
+
 STORAGE_KEY = f"{DOMAIN}.saved_screentime"
 STORAGE_VERSION = 1
 #: The lock or extra time that lock_platform replaced, per child and platform.

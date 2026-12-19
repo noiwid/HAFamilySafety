@@ -1,6 +1,6 @@
 """A Microsoft outage at the token endpoint is not a refused sign-in.
 
-Only a 400/401 ``invalid_grant`` means the mobile sign-in is gone. A 5xx, a
+Only a 400/401 with a lasting OAuth error means the mobile sign-in is gone. A 5xx, a
 throttle, a timeout or a garbled answer used to raise "authentication
 failed", which started a reauthentication: polling stopped, and every lock
 or limit change failed, until a parent signed in again, although the sign-in
@@ -50,11 +50,13 @@ def _authenticator(answer: dict | Exception) -> SimpleNamespace:
         {"status": 500, "json": {"error": "server_error"}},
         {"status": 429, "json": {"error": "temporarily_unavailable"}},
         {"status": 502, "json": None, "text": "<html>Bad Gateway</html>"},
+        {"status": 400, "json": {"error": "temporarily_unavailable"}},
+        {"status": 400, "json": None, "text": "<html>Bad Request</html>"},
         {"status": 200, "json": {"access_token": "a"}},
         {"status": 200, "json": {"access_token": "a", "refresh_token": "r", "expires_in": "x"}},
         asyncio.TimeoutError(),
     ],
-    ids=["503", "500", "429", "502-html", "incomplete", "bad-expiry", "timeout"],
+    ids=["503", "500", "429", "502-html", "400-temporary", "400-html", "incomplete", "bad-expiry", "timeout"],
 )
 async def test_token_endpoint_trouble_is_transient(answer):
     authenticator = _authenticator(answer)
@@ -67,8 +69,10 @@ async def test_token_endpoint_trouble_is_transient(answer):
 
 
 @pytest.mark.parametrize("status", [400, 401])
-async def test_invalid_grant_is_a_refused_sign_in(status):
-    authenticator = _authenticator({"status": status, "json": {"error": "invalid_grant"}})
+@pytest.mark.parametrize("error", ["invalid_grant", "interaction_required", "invalid_request"])
+async def test_a_lasting_oauth_error_is_a_refused_sign_in(status, error):
+    """Retrying these would fail forever without ever asking to sign in."""
+    authenticator = _authenticator({"status": status, "json": {"error": error}})
     with pytest.raises(compat.HttpException) as raised:
         await compat._patched_perform_refresh(authenticator)
     assert not isinstance(raised.value, compat.TokenRefreshUnavailable)
