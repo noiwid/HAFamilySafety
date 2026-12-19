@@ -2467,7 +2467,8 @@ class FamilySafetyWebAPI:
         v1-v4/AppLimits/policies answers 405. This report is the one source
         of it: each entry is {appId, displayName, iconUrl, usage, policy,
         blockState, isLegacyBlocked}, ``policy`` null for an app without a
-        limit, and every app is listed, used in the range or not. Plat-Info
+        limit. Apps not used in the range are listed too, but on some accounts
+        an app can be missing (#110). Plat-Info
         is required (400 "The deviceInfo field is required" without it);
         times are UTC. A range of 7 days or more answers 400
         "BeginEndTimeRangeError".
