@@ -4,3 +4,8 @@ homeassistant==2026.9.0
 pytest-homeassistant-custom-component==0.13.363
 # Integration requirement (manifest.json)
 pyfamilysafety==1.1.2
+# Bluetooth packages at the versions Home Assistant 2026.9.0 pins
+# (homeassistant/package_constraints.txt): the test harness patches names
+# that newer releases no longer have.
+habluetooth==6.26.11
+bluetooth-auto-recovery==1.6.4
