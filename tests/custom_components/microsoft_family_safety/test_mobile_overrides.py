@@ -640,6 +640,55 @@ async def test_create_reads_the_pending_requests_while_the_members_load(monkeypa
     assert family.experimental is True
 
 
+async def test_pending_requests_are_logged_before_the_type_filter(caplog):
+    """Every type Microsoft returns is logged without ids; the filter is unchanged (#124)."""
+    from pyfamilysafety import FamilySafety
+
+    compat._patch_pending_requests_log()
+    api = MagicMock()
+    api.send_request = AsyncMock(return_value={"json": {"pendingRequests": [
+        {"id": "req-1", "puid": CHILD, "type": "DeviceScreenTime", "platform": "Windows"},
+        {"id": "req-2", "puid": CHILD, "type": "AppScreenTime", "platform": "Xbox"},
+    ]}})
+    family = FamilySafety(api)
+    with caplog.at_level("DEBUG", logger=compat._LOGGER.name):
+        kept = await family._get_pending_requests()
+
+    assert [request["id"] for request in kept] == ["req-1"]
+    assert family.pending_requests == kept
+    assert compat.PENDING_LOG_TAG in caplog.text and "AppScreenTime" in caplog.text
+    assert CHILD not in caplog.text and "req-2" not in caplog.text
+    api.send_request.assert_awaited_once_with("get_pending_requests")
+
+
+async def test_an_empty_pending_list_is_probed_without_failing_the_poll(caplog):
+    """With debug on, an empty list is asked again per platform; a refusal is only logged."""
+    from pyfamilysafety import FamilySafety
+    from pyfamilysafety.exceptions import HttpException
+
+    compat._patch_pending_requests_log()
+    api = MagicMock()
+    api.send_request = AsyncMock(side_effect=[
+        {"json": {"pendingRequests": []}},
+        HttpException("HTTP Error", 400, "refused"),
+        {"json": ""},
+    ])
+    family = FamilySafety(api)
+    with caplog.at_level("DEBUG", logger=compat._LOGGER.name):
+        assert await family._get_pending_requests() == []
+
+    assert [call.kwargs.get("platform") for call in api.send_request.await_args_list] == [
+        None, "ALL", "Xbox",
+    ]
+    assert "refused (HttpException (400,))" in caplog.text
+
+    # Without debug logging the list is read once and nothing else is asked.
+    api.send_request = AsyncMock(return_value={"json": {"pendingRequests": []}})
+    with caplog.at_level("INFO", logger=compat._LOGGER.name):
+        assert await family._get_pending_requests() == []
+    api.send_request.assert_awaited_once_with("get_pending_requests")
+
+
 async def test_usage_reports_are_read_together_and_stored_only_together():
     """Both usage reports start at once; a failure stores neither (#100)."""
     from pyfamilysafety.account import Account

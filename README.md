@@ -1071,6 +1071,8 @@ Used for read operations and app management. Token-based, no browser session req
 | GET | `/v1/activityreport/searchactivity/{childId}` | Bing searches | `sensor.websites_visited` attributes |
 | GET | `/v4/devicelimits/{childId}/overrides` (`Plat-Info: ALL`) | Active device overrides; the platform name to send is its `appliesTo` (Windows can be listed as `Desktop`) | `switch.lock`, `lock_platform` / `unlock_platform` read-back |
 | POST | `/v4/devicelimits/{childId}/overrides` (`Plat-Info: ALL`) | Lock (`BlockUntil`), unlock (`Cancel`) or give extra time (`AllowUntil`) on Windows/Mobile; body `{target, overrideType, validUntil, culture}` | `lock_platform`, `unlock_platform`, `add_time_bonus` |
+| GET | `/v1/PendingRequests` | Pending requests of the whole family; only the `DeviceScreenTime` type is kept | `sensor.pending_requests` |
+| POST | `/v1/pendingRequests/approve/{childId}`, `/v1/pendingRequests/deny/{childId}` | Answer a pending request | `button.approve/deny`, `approve_request`, `deny_request` |
 | PATCH | `/v4/devicelimits/schedules/{childId}` | ~~Set screen time schedule~~ | **Broken** (400 error) |
 
 > The POST answers with the whole overrides document as it stands after the write, and `lock_platform` / `unlock_platform` are judged by that answer: a GET made right after a write can still list the previous state for a while. Microsoft sometimes answers HTTP 500 to a lock or unlock it applied anyway, and has failed a cancel without applying it; after an error, a timeout or an answer without the document, the overrides are read up to three times over a few seconds, and the action succeeds only when a read shows the platform locked (lock) or not locked (unlock); when no read succeeds it fails. A poll answer without the platform list keeps the last known locks; before any list has been read for a child (or while Microsoft cannot resolve that child's overrides), the Windows and Mobile lock switches read `unknown` and Windows Allowed Now does not report `on`, rather than showing the platform as unlocked. For two minutes after a write, its answer is shown for that platform instead of what the poll reads.
@@ -1098,7 +1100,7 @@ Used for read operations and app management. Token-based, no browser session req
 | `/family/api/screen-time-xbox` | `childId` | Xbox screen time policy | — |
 | `/family/api/device-limits/get-devices` | `childId` | Connected devices list | — |
 | `/family/api/app-limits/get-all-app-policies-v3` | `childId` | All app policies | `switch.app_*` |
-| `/family/api/app-limits/get-app-time-extension-requests` | `memberIdList` | Pending extension requests | `sensor.pending_requests`, `button.approve/deny` |
+| `/family/api/app-limits/get-app-time-extension-requests` | `memberIdList` | Pending extension requests | Not used: the sensor reads the mobile API |
 | `/family/api/recent-activity/report-v3` | `childId`, `isPreviousWeek`, `timeZone` | Activity report | `sensor.screen_time` |
 | `/family/api/settings/web-browsing` | `childId` | Web filter settings | `sensor.web_filter` |
 

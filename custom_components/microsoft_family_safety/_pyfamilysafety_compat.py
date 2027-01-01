@@ -150,6 +150,10 @@ _V4_OVERRIDES_PATCH_MARKER = "_hafs_v4_overrides_read_patch"
 _PARALLEL_ROSTER_PATCH_MARKER = "_hafs_parallel_roster_patch"
 _PARALLEL_PENDING_PATCH_MARKER = "_hafs_parallel_pending_patch"
 _PARALLEL_USAGE_PATCH_MARKER = "_hafs_parallel_usage_patch"
+_PENDING_LOG_PATCH_MARKER = "_hafs_pending_log_patch"
+#: Fixed text of every debug line about the pending requests, to search the log for.
+PENDING_LOG_TAG = "[pending-requests]"
+_PENDING_PROBE_PLATFORMS = ("ALL", "Xbox")
 
 # pyfamilysafety endpoint key for the /v4 overrides read.
 _V4_OVERRIDES_ENDPOINT = "hafs_get_override_device_restrictions_v4"
@@ -1051,6 +1055,77 @@ def _patch_create_parallel_pending() -> bool:
     return True
 
 
+def _pending_shape(payload: Any) -> str:
+    """Describe a pending-requests answer without any value that names someone.
+
+    Key names and sizes, then each request's type, platform and key names.
+    """
+    if not isinstance(payload, dict):
+        return f"not an object ({type(payload).__name__})"
+    top = {
+        key: len(value) if isinstance(value, (list, dict)) else type(value).__name__
+        for key, value in payload.items()
+    }
+    requests = [
+        {"type": item.get("type"), "platform": item.get("platform"), "keys": sorted(item)}
+        for item in payload.get("pendingRequests") or []
+        if isinstance(item, dict)
+    ]
+    return f"keys {top}, requests {requests}"
+
+
+async def _probe_pending_requests(api: FamilySafetyAPI) -> None:
+    """Ask again with a Plat-Info header, to see whether the list depends on it.
+
+    Diagnostic only: the answers are logged, never used, and a refusal is not an error.
+    """
+    for platform in _PENDING_PROBE_PLATFORMS:
+        try:
+            answer = await api.send_request("get_pending_requests", platform=platform)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug(
+                "%s with Plat-Info %s: refused (%s %s)",
+                PENDING_LOG_TAG, platform, type(err).__name__, err.args[1:2],
+            )
+            continue
+        _LOGGER.debug(
+            "%s with Plat-Info %s: %s",
+            PENDING_LOG_TAG, platform, _pending_shape(answer.get("json")),
+        )
+
+
+def _patch_pending_requests_log() -> bool:
+    """Log what Microsoft answers for the pending requests, at debug level.
+
+    1.1.2 keeps only ``DeviceScreenTime`` and drops every other type without a
+    trace, so a request that never reaches the sensor could not be told from
+    one Microsoft does not return.
+    """
+    if getattr(FamilySafety._get_pending_requests, _PENDING_LOG_PATCH_MARKER, False):
+        return False
+
+    async def _patched_get_pending_requests(self: FamilySafety) -> list:
+        response = await self.api.send_request("get_pending_requests")
+        payload = response.get("json")
+        raw = (payload.get("pendingRequests") or []) if isinstance(payload, dict) else []
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug(
+                "%s Microsoft answered: %s", PENDING_LOG_TAG, _pending_shape(payload)
+            )
+            if not raw:
+                await _probe_pending_requests(self.api)
+        self.pending_requests = [
+            item
+            for item in raw
+            if isinstance(item, dict) and item.get("type") == "DeviceScreenTime"
+        ]
+        return self.pending_requests
+
+    setattr(_patched_get_pending_requests, _PENDING_LOG_PATCH_MARKER, True)
+    FamilySafety._get_pending_requests = _patched_get_pending_requests
+    return True
+
+
 def _patch_parallel_usage_reports() -> bool:
     """Read the device and app usage reports of a member together.
 
@@ -1163,6 +1238,9 @@ def apply_patches(hass: HomeAssistant) -> None:
 
     if _patch_create_parallel_pending():
         applied.append("pending requests read during the start")
+
+    if _patch_pending_requests_log():
+        applied.append("pending requests logged before the type filter")
 
     if _patch_parallel_usage_reports():
         applied.append("device and app usage reports read together")
