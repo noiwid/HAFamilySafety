@@ -33,6 +33,7 @@ from homeassistant.util import dt as dt_util
 
 from ._pyfamilysafety_compat import (
     _WEB_BACKOFF_SECONDS,
+    PENDING_LOG_TAG,
     TokenRefreshUnavailable,
     apply_patches,
     is_stale_roster_error,
@@ -3403,6 +3404,13 @@ class FamilySafetyDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._accounts = new_accounts
             self._devices = new_devices
             pending = getattr(self.api, "pending_requests", None) or []
+            # The sensors match a request to a child by its puid.
+            _LOGGER.debug(
+                "%s kept %d, of which %d match a child's sensor",
+                PENDING_LOG_TAG,
+                len(pending),
+                sum(1 for request in pending if request.get("puid") in accounts_data),
+            )
             self._is_retrying_auth = False
             return {"accounts": accounts_data, "devices": devices_data, "pending_requests": pending}
         except TokenRefreshUnavailable as err:
